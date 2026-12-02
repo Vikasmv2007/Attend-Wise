@@ -1,0 +1,696 @@
+import { and, asc, desc, eq } from 'drizzle-orm';
+import { db } from './index.ts';
+import {
+  academicEvents,
+  attendanceRecords,
+  plannedAbsences,
+  productivityEvents,
+  semesterArchives,
+  subjects,
+  timetableSlots,
+  users,
+} from './schema.ts';
+
+export async function getUserWorkspace(userId: number) {
+  try {
+    const [userRows, subjectRows, slotRows, eventRows, recordRows, absenceRows, prodRows, archiveRows] =
+      await Promise.all([
+        db.select().from(users).where(eq(users.id, userId)).limit(1),
+        db.select().from(subjects).where(eq(subjects.userId, userId)).orderBy(asc(subjects.id)),
+        db
+          .select()
+          .from(timetableSlots)
+          .where(eq(timetableSlots.userId, userId))
+          .orderBy(asc(timetableSlots.dayOfWeek), asc(timetableSlots.startTime)),
+        db
+          .select()
+          .from(academicEvents)
+          .where(eq(academicEvents.userId, userId))
+          .orderBy(asc(academicEvents.startDate)),
+        db
+          .select()
+          .from(attendanceRecords)
+          .where(eq(attendanceRecords.userId, userId))
+          .orderBy(desc(attendanceRecords.date), asc(attendanceRecords.startTime)),
+        db
+          .select()
+          .from(plannedAbsences)
+          .where(eq(plannedAbsences.userId, userId))
+          .orderBy(asc(plannedAbsences.date)),
+        db
+          .select()
+          .from(productivityEvents)
+          .where(eq(productivityEvents.userId, userId))
+          .orderBy(asc(productivityEvents.date), asc(productivityEvents.startTime)),
+        db
+          .select()
+          .from(semesterArchives)
+          .where(eq(semesterArchives.userId, userId))
+          .orderBy(desc(semesterArchives.createdAt)),
+      ]);
+
+    return {
+      profile: userRows[0],
+      subjects: subjectRows,
+      timetableSlots: slotRows,
+      academicEvents: eventRows,
+      attendanceRecords: recordRows,
+      plannedAbsences: absenceRows,
+      productivityEvents: prodRows,
+      semesterArchives: archiveRows,
+    };
+  } catch (error) {
+    console.error('Database query failed in getUserWorkspace:', error);
+    throw new Error('Failed to load workspace data.', { cause: error });
+  }
+}
+
+export async function updateUserProfile(
+  userId: number,
+  data: Partial<typeof users.$inferInsert>
+) {
+  try {
+    const updated = await db
+      .update(users)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(users.id, userId))
+      .returning();
+    return updated[0];
+  } catch (error) {
+    console.error('Database query failed in updateUserProfile:', error);
+    throw new Error('Failed to update profile.', { cause: error });
+  }
+}
+
+export async function createSubject(userId: number, data: Omit<typeof subjects.$inferInsert, 'userId'>) {
+  try {
+    const [row] = await db
+      .insert(subjects)
+      .values({ ...data, userId })
+      .returning();
+    return row;
+  } catch (error) {
+    console.error('Database query failed in createSubject:', error);
+    throw new Error('Failed to create subject.', { cause: error });
+  }
+}
+
+export async function updateSubject(
+  userId: number,
+  subjectId: number,
+  data: Partial<typeof subjects.$inferInsert>
+) {
+  try {
+    const [row] = await db
+      .update(subjects)
+      .set(data)
+      .where(and(eq(subjects.id, subjectId), eq(subjects.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in updateSubject:', error);
+    throw new Error('Failed to update subject.', { cause: error });
+  }
+}
+
+export async function deleteSubject(userId: number, subjectId: number) {
+  try {
+    const [row] = await db
+      .delete(subjects)
+      .where(and(eq(subjects.id, subjectId), eq(subjects.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in deleteSubject:', error);
+    throw new Error('Failed to delete subject.', { cause: error });
+  }
+}
+
+export async function createTimetableSlot(
+  userId: number,
+  data: Omit<typeof timetableSlots.$inferInsert, 'userId'>
+) {
+  try {
+    // Verify subject ownership
+    const [subj] = await db
+      .select()
+      .from(subjects)
+      .where(and(eq(subjects.id, data.subjectId), eq(subjects.userId, userId)))
+      .limit(1);
+    if (!subj) return null;
+
+    const [row] = await db
+      .insert(timetableSlots)
+      .values({ ...data, userId })
+      .returning();
+    return row;
+  } catch (error) {
+    console.error('Database query failed in createTimetableSlot:', error);
+    throw new Error('Failed to create timetable slot.', { cause: error });
+  }
+}
+
+export async function updateTimetableSlot(
+  userId: number,
+  slotId: number,
+  data: Partial<typeof timetableSlots.$inferInsert>
+) {
+  try {
+    if (data.subjectId !== undefined) {
+      const [subj] = await db
+        .select()
+        .from(subjects)
+        .where(and(eq(subjects.id, data.subjectId), eq(subjects.userId, userId)))
+        .limit(1);
+      if (!subj) return null;
+    }
+    const [row] = await db
+      .update(timetableSlots)
+      .set(data)
+      .where(and(eq(timetableSlots.id, slotId), eq(timetableSlots.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in updateTimetableSlot:', error);
+    throw new Error('Failed to update timetable slot.', { cause: error });
+  }
+}
+
+export async function deleteTimetableSlot(userId: number, slotId: number) {
+  try {
+    const [row] = await db
+      .delete(timetableSlots)
+      .where(and(eq(timetableSlots.id, slotId), eq(timetableSlots.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in deleteTimetableSlot:', error);
+    throw new Error('Failed to delete timetable slot.', { cause: error });
+  }
+}
+
+export async function createAcademicEvent(
+  userId: number,
+  data: Omit<typeof academicEvents.$inferInsert, 'userId'>
+) {
+  try {
+    const [row] = await db
+      .insert(academicEvents)
+      .values({ ...data, userId })
+      .returning();
+    return row;
+  } catch (error) {
+    console.error('Database query failed in createAcademicEvent:', error);
+    throw new Error('Failed to create academic event.', { cause: error });
+  }
+}
+
+export async function updateAcademicEvent(
+  userId: number,
+  eventId: number,
+  data: Partial<typeof academicEvents.$inferInsert>
+) {
+  try {
+    const [row] = await db
+      .update(academicEvents)
+      .set(data)
+      .where(and(eq(academicEvents.id, eventId), eq(academicEvents.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in updateAcademicEvent:', error);
+    throw new Error('Failed to update academic event.', { cause: error });
+  }
+}
+
+export async function deleteAcademicEvent(userId: number, eventId: number) {
+  try {
+    const [row] = await db
+      .delete(academicEvents)
+      .where(and(eq(academicEvents.id, eventId), eq(academicEvents.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in deleteAcademicEvent:', error);
+    throw new Error('Failed to delete academic event.', { cause: error });
+  }
+}
+
+export async function upsertAttendanceRecord(
+  userId: number,
+  data: Omit<typeof attendanceRecords.$inferInsert, 'userId'>
+) {
+  try {
+    const [subj] = await db
+      .select()
+      .from(subjects)
+      .where(and(eq(subjects.id, data.subjectId), eq(subjects.userId, userId)))
+      .limit(1);
+    if (!subj) return null;
+
+    if (data.slotId) {
+      const existing = await db
+        .select()
+        .from(attendanceRecords)
+        .where(
+          and(
+            eq(attendanceRecords.userId, userId),
+            eq(attendanceRecords.slotId, data.slotId),
+            eq(attendanceRecords.date, data.date)
+          )
+        )
+        .limit(1);
+
+      if (existing.length > 0) {
+        const [updated] = await db
+          .update(attendanceRecords)
+          .set({
+            status: data.status,
+            verificationMethod: data.verificationMethod || existing[0].verificationMethod,
+            notes: data.notes ?? existing[0].notes,
+            startTime: data.startTime,
+            endTime: data.endTime,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(attendanceRecords.id, existing[0].id), eq(attendanceRecords.userId, userId)))
+          .returning();
+        return updated;
+      }
+    }
+
+    const [inserted] = await db
+      .insert(attendanceRecords)
+      .values({ ...data, userId })
+      .returning();
+    return inserted;
+  } catch (error) {
+    console.error('Database query failed in upsertAttendanceRecord:', error);
+    throw new Error('Failed to save attendance record.', { cause: error });
+  }
+}
+
+export async function deleteAttendanceRecord(userId: number, recordId: number) {
+  try {
+    const [row] = await db
+      .delete(attendanceRecords)
+      .where(and(eq(attendanceRecords.id, recordId), eq(attendanceRecords.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in deleteAttendanceRecord:', error);
+    throw new Error('Failed to delete attendance record.', { cause: error });
+  }
+}
+
+export async function createPlannedAbsence(
+  userId: number,
+  data: Omit<typeof plannedAbsences.$inferInsert, 'userId'>
+) {
+  try {
+    if (data.subjectId !== null && data.subjectId !== undefined) {
+      const [subj] = await db
+        .select()
+        .from(subjects)
+        .where(and(eq(subjects.id, data.subjectId), eq(subjects.userId, userId)))
+        .limit(1);
+      if (!subj) return null;
+    }
+
+    const [row] = await db
+      .insert(plannedAbsences)
+      .values({ ...data, userId })
+      .returning();
+    return row;
+  } catch (error) {
+    console.error('Database query failed in createPlannedAbsence:', error);
+    throw new Error('Failed to create planned absence.', { cause: error });
+  }
+}
+
+export async function updatePlannedAbsenceStatus(
+  userId: number,
+  absenceId: number,
+  status: 'active' | 'cancelled'
+) {
+  try {
+    const [row] = await db
+      .update(plannedAbsences)
+      .set({ status })
+      .where(and(eq(plannedAbsences.id, absenceId), eq(plannedAbsences.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in updatePlannedAbsenceStatus:', error);
+    throw new Error('Failed to update planned absence.', { cause: error });
+  }
+}
+
+export async function deletePlannedAbsence(userId: number, absenceId: number) {
+  try {
+    const [row] = await db
+      .delete(plannedAbsences)
+      .where(and(eq(plannedAbsences.id, absenceId), eq(plannedAbsences.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in deletePlannedAbsence:', error);
+    throw new Error('Failed to delete planned absence.', { cause: error });
+  }
+}
+
+export async function createProductivityEvent(
+  userId: number,
+  data: Omit<typeof productivityEvents.$inferInsert, 'userId'>
+) {
+  try {
+    const [row] = await db
+      .insert(productivityEvents)
+      .values({ ...data, userId })
+      .returning();
+    return row;
+  } catch (error) {
+    console.error('Database query failed in createProductivityEvent:', error);
+    throw new Error('Failed to create productivity event.', { cause: error });
+  }
+}
+
+export async function updateProductivityEvent(
+  userId: number,
+  eventId: number,
+  data: Partial<typeof productivityEvents.$inferInsert>
+) {
+  try {
+    const [row] = await db
+      .update(productivityEvents)
+      .set(data)
+      .where(and(eq(productivityEvents.id, eventId), eq(productivityEvents.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in updateProductivityEvent:', error);
+    throw new Error('Failed to update productivity event.', { cause: error });
+  }
+}
+
+export async function deleteProductivityEvent(userId: number, eventId: number) {
+  try {
+    const [row] = await db
+      .delete(productivityEvents)
+      .where(and(eq(productivityEvents.id, eventId), eq(productivityEvents.userId, userId)))
+      .returning();
+    return row || null;
+  } catch (error) {
+    console.error('Database query failed in deleteProductivityEvent:', error);
+    throw new Error('Failed to delete productivity event.', { cause: error });
+  }
+}
+
+export async function createSemesterArchive(
+  userId: number,
+  data: Omit<typeof semesterArchives.$inferInsert, 'userId'>
+) {
+  try {
+    const [row] = await db
+      .insert(semesterArchives)
+      .values({ ...data, userId })
+      .returning();
+    return row;
+  } catch (error) {
+    console.error('Database query failed in createSemesterArchive:', error);
+    throw new Error('Failed to archive semester.', { cause: error });
+  }
+}
+
+export async function saveOnboardingSetup(
+  userId: number,
+  payload: {
+    profile: Partial<typeof users.$inferInsert>;
+    subjects: Array<{
+      tempId?: string;
+      name: string;
+      code: string;
+      instructor: string;
+      color: string;
+      minAttendance: number | null;
+      conductedOffset: number;
+      attendedOffset: number;
+    }>;
+    timetableSlots: Array<{
+      subjectName: string;
+      dayOfWeek: number;
+      startTime: string;
+      endTime: string;
+      room: string;
+      sessionType: string;
+    }>;
+    academicEvents: Array<{
+      title: string;
+      eventType: string;
+      startDate: string;
+      endDate: string;
+      affectsAttendance: boolean;
+      substituteDayOfWeek: number | null;
+      description: string;
+    }>;
+  }
+) {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({ ...payload.profile, onboardingCompleted: true, updatedAt: new Date() })
+        .where(eq(users.id, userId));
+
+      // Clear existing semester subjects/slots/events if re-running initial setup cleanly
+      await tx.delete(timetableSlots).where(eq(timetableSlots.userId, userId));
+      await tx.delete(attendanceRecords).where(eq(attendanceRecords.userId, userId));
+      await tx.delete(plannedAbsences).where(eq(plannedAbsences.userId, userId));
+      await tx.delete(subjects).where(eq(subjects.userId, userId));
+      await tx.delete(academicEvents).where(eq(academicEvents.userId, userId));
+
+      const subjectIdByName = new Map<string, number>();
+
+      for (const s of payload.subjects) {
+        const [inserted] = await tx
+          .insert(subjects)
+          .values({
+            userId,
+            name: s.name,
+            code: s.code || '',
+            instructor: s.instructor || '',
+            color: s.color || '#2563EB',
+            minAttendance: s.minAttendance ?? null,
+            conductedOffset: Math.max(0, Number(s.conductedOffset) || 0),
+            attendedOffset: Math.max(0, Number(s.attendedOffset) || 0),
+          })
+          .returning();
+        subjectIdByName.set(s.name.trim().toLowerCase(), inserted.id);
+      }
+
+      for (const slot of payload.timetableSlots) {
+        let subjId = subjectIdByName.get(slot.subjectName.trim().toLowerCase());
+        if (!subjId) {
+          const [created] = await tx
+            .insert(subjects)
+            .values({
+              userId,
+              name: slot.subjectName.trim(),
+              code: '',
+              instructor: '',
+              color: '#2563EB',
+              minAttendance: null,
+              conductedOffset: 0,
+              attendedOffset: 0,
+            })
+            .returning();
+          subjId = created.id;
+          subjectIdByName.set(slot.subjectName.trim().toLowerCase(), subjId);
+        }
+
+        await tx.insert(timetableSlots).values({
+          userId,
+          subjectId: subjId,
+          dayOfWeek: slot.dayOfWeek,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          room: slot.room || '',
+          sessionType: slot.sessionType || 'lecture',
+        });
+      }
+
+      for (const ev of payload.academicEvents) {
+        await tx.insert(academicEvents).values({
+          userId,
+          title: ev.title,
+          eventType: ev.eventType,
+          startDate: ev.startDate,
+          endDate: ev.endDate,
+          affectsAttendance: ev.affectsAttendance,
+          substituteDayOfWeek: ev.substituteDayOfWeek ?? null,
+          description: ev.description || '',
+        });
+      }
+
+      return true;
+    });
+  } catch (error) {
+    console.error('Database transaction failed in saveOnboardingSetup:', error);
+    throw new Error('Failed to save onboarding setup.', { cause: error });
+  }
+}
+
+export async function restoreUserBackup(
+  userId: number,
+  backup: {
+    profile?: Partial<typeof users.$inferInsert>;
+    subjects?: Array<Record<string, unknown>>;
+    timetableSlots?: Array<Record<string, unknown>>;
+    academicEvents?: Array<Record<string, unknown>>;
+    attendanceRecords?: Array<Record<string, unknown>>;
+    plannedAbsences?: Array<Record<string, unknown>>;
+    productivityEvents?: Array<Record<string, unknown>>;
+  }
+) {
+  try {
+    return await db.transaction(async (tx) => {
+      if (backup.profile) {
+        const p = backup.profile;
+        await tx
+          .update(users)
+          .set({
+            name: typeof p.name === 'string' ? p.name : undefined,
+            collegeName: typeof p.collegeName === 'string' ? p.collegeName : undefined,
+            department: typeof p.department === 'string' ? p.department : undefined,
+            semester: typeof p.semester === 'string' ? p.semester : undefined,
+            section: typeof p.section === 'string' ? p.section : undefined,
+            defaultMinAttendance:
+              typeof p.defaultMinAttendance === 'number' ? p.defaultMinAttendance : undefined,
+            workingDays: Array.isArray(p.workingDays) ? p.workingDays : undefined,
+            semesterStartDate:
+              typeof p.semesterStartDate === 'string' ? p.semesterStartDate : undefined,
+            semesterEndDate: typeof p.semesterEndDate === 'string' ? p.semesterEndDate : undefined,
+            onboardingCompleted:
+              typeof p.onboardingCompleted === 'boolean' ? p.onboardingCompleted : true,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, userId));
+      }
+
+      await tx.delete(plannedAbsences).where(eq(plannedAbsences.userId, userId));
+      await tx.delete(attendanceRecords).where(eq(attendanceRecords.userId, userId));
+      await tx.delete(timetableSlots).where(eq(timetableSlots.userId, userId));
+      await tx.delete(academicEvents).where(eq(academicEvents.userId, userId));
+      await tx.delete(productivityEvents).where(eq(productivityEvents.userId, userId));
+      await tx.delete(subjects).where(eq(subjects.userId, userId));
+
+      const subjectIdMap = new Map<number, number>();
+      const slotIdMap = new Map<number, number>();
+
+      for (const rawSubj of backup.subjects || []) {
+        const [inserted] = await tx
+          .insert(subjects)
+          .values({
+            userId,
+            name: String(rawSubj.name || 'Subject'),
+            code: String(rawSubj.code || ''),
+            instructor: String(rawSubj.instructor || ''),
+            color: String(rawSubj.color || '#2563EB'),
+            minAttendance:
+              typeof rawSubj.minAttendance === 'number' ? rawSubj.minAttendance : null,
+            conductedOffset: Math.max(0, Number(rawSubj.conductedOffset) || 0),
+            attendedOffset: Math.max(0, Number(rawSubj.attendedOffset) || 0),
+          })
+          .returning();
+        if (typeof rawSubj.id === 'number') {
+          subjectIdMap.set(rawSubj.id, inserted.id);
+        }
+      }
+
+      for (const rawSlot of backup.timetableSlots || []) {
+        const mappedSubjId = subjectIdMap.get(Number(rawSlot.subjectId));
+        if (!mappedSubjId) continue;
+        const [inserted] = await tx
+          .insert(timetableSlots)
+          .values({
+            userId,
+            subjectId: mappedSubjId,
+            dayOfWeek: Math.min(6, Math.max(0, Number(rawSlot.dayOfWeek) || 1)),
+            startTime: String(rawSlot.startTime || '09:00'),
+            endTime: String(rawSlot.endTime || '10:00'),
+            room: String(rawSlot.room || ''),
+            sessionType: String(rawSlot.sessionType || 'lecture'),
+          })
+          .returning();
+        if (typeof rawSlot.id === 'number') {
+          slotIdMap.set(rawSlot.id, inserted.id);
+        }
+      }
+
+      for (const rawEv of backup.academicEvents || []) {
+        await tx.insert(academicEvents).values({
+          userId,
+          title: String(rawEv.title || 'Academic Event'),
+          eventType: String(rawEv.eventType || 'college_event'),
+          startDate: String(rawEv.startDate || '2026-01-01'),
+          endDate: String(rawEv.endDate || rawEv.startDate || '2026-01-01'),
+          affectsAttendance: Boolean(rawEv.affectsAttendance),
+          substituteDayOfWeek:
+            rawEv.substituteDayOfWeek !== null && rawEv.substituteDayOfWeek !== undefined
+              ? Number(rawEv.substituteDayOfWeek)
+              : null,
+          description: String(rawEv.description || ''),
+        });
+      }
+
+      for (const rawRec of backup.attendanceRecords || []) {
+        const mappedSubjId = subjectIdMap.get(Number(rawRec.subjectId));
+        if (!mappedSubjId) continue;
+        await tx.insert(attendanceRecords).values({
+          userId,
+          subjectId: mappedSubjId,
+          slotId: rawRec.slotId ? slotIdMap.get(Number(rawRec.slotId)) ?? null : null,
+          date: String(rawRec.date || ''),
+          startTime: String(rawRec.startTime || '09:00'),
+          endTime: String(rawRec.endTime || '10:00'),
+          status: String(rawRec.status || 'attended'),
+          verificationMethod: String(rawRec.verificationMethod || 'manual'),
+          notes: String(rawRec.notes || ''),
+        });
+      }
+
+      for (const rawPa of backup.plannedAbsences || []) {
+        const mappedSubjId =
+          rawPa.subjectId !== null && rawPa.subjectId !== undefined
+            ? subjectIdMap.get(Number(rawPa.subjectId)) ?? null
+            : null;
+        await tx.insert(plannedAbsences).values({
+          userId,
+          date: String(rawPa.date || ''),
+          subjectId: mappedSubjId,
+          slotId: rawPa.slotId ? slotIdMap.get(Number(rawPa.slotId)) ?? null : null,
+          reason: String(rawPa.reason || ''),
+          status: String(rawPa.status || 'active'),
+        });
+      }
+
+      for (const rawProd of backup.productivityEvents || []) {
+        await tx.insert(productivityEvents).values({
+          userId,
+          title: String(rawProd.title || 'Focus Session'),
+          category: String(rawProd.category || 'coding'),
+          date: String(rawProd.date || ''),
+          startTime: String(rawProd.startTime || '16:00'),
+          endTime: String(rawProd.endTime || '17:30'),
+          completed: Boolean(rawProd.completed),
+          priority: String(rawProd.priority || 'medium'),
+          notes: String(rawProd.notes || ''),
+        });
+      }
+
+      return true;
+    });
+  } catch (error) {
+    console.error('Database transaction failed in restoreUserBackup:', error);
+    throw new Error('Failed to restore backup.', { cause: error });
+  }
+}

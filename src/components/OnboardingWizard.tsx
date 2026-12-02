@@ -1,0 +1,607 @@
+import React, { useMemo, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, Loader2, Plus, Trash2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { apiRequest } from '../lib/apiClient.ts';
+import { getLocalTodayISO, addDays } from '../lib/attendanceEngine.ts';
+import { UserProfile } from '../types/attendwise.ts';
+import { TimetableImporter, DraftTimetableRow } from './TimetableImporter.tsx';
+import { CalendarImporter, DraftCalendarRow } from './CalendarImporter.tsx';
+
+interface DraftSubject {
+  id: string;
+  name: string;
+  code: string;
+  instructor: string;
+  color: string;
+  minAttendance: string; // empty = default
+  conductedOffset: number;
+  attendedOffset: number;
+}
+
+const SUBJECT_PALETTE = [
+  '#2563EB',
+  '#0D9488',
+  '#7C3AED',
+  '#D97706',
+  '#E11D48',
+  '#059669',
+  '#4F46E5',
+  '#0284C7',
+];
+
+const WEEKDAYS = [
+  { value: 1, label: 'Mon' },
+  { value: 2, label: 'Tue' },
+  { value: 3, label: 'Wed' },
+  { value: 4, label: 'Thu' },
+  { value: 5, label: 'Fri' },
+  { value: 6, label: 'Sat' },
+  { value: 0, label: 'Sun' },
+];
+
+interface Props {
+  initialProfile: UserProfile;
+  onComplete: () => Promise<void>;
+}
+
+export function OnboardingWizard({ initialProfile, onComplete }: Props) {
+  const { getToken } = useAuth();
+  const today = getLocalTodayISO();
+  const [step, setStep] = useState<number>(1);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [name, setName] = useState(initialProfile.name || '');
+  const [collegeName, setCollegeName] = useState(initialProfile.collegeName || '');
+  const [department, setDepartment] = useState(initialProfile.department || '');
+  const [semester, setSemester] = useState(initialProfile.semester || '');
+  const [section, setSection] = useState(initialProfile.section || '');
+  const [defaultMinAttendance, setDefaultMinAttendance] = useState(
+    initialProfile.defaultMinAttendance || 75
+  );
+  const [workingDays, setWorkingDays] = useState<number[]>(
+    initialProfile.workingDays?.length ? initialProfile.workingDays : [1, 2, 3, 4, 5]
+  );
+  const [semesterStartDate, setSemesterStartDate] = useState(
+    initialProfile.semesterStartDate || addDays(today, -30)
+  );
+  const [semesterEndDate, setSemesterEndDate] = useState(
+    initialProfile.semesterEndDate || addDays(today, 90)
+  );
+
+  const [subjects, setSubjects] = useState<DraftSubject[]>([
+    {
+      id: 'sub-1',
+      name: '',
+      code: '',
+      instructor: '',
+      color: SUBJECT_PALETTE[0],
+      minAttendance: '',
+      conductedOffset: 0,
+      attendedOffset: 0,
+    },
+  ]);
+  const [timetableRows, setTimetableRows] = useState<DraftTimetableRow[]>([]);
+  const [calendarRows, setCalendarRows] = useState<DraftCalendarRow[]>([]);
+
+  const toggleWorkingDay = (day: number) => {
+    setWorkingDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort()
+    );
+  };
+
+  const addSubject = () => {
+    setSubjects((prev) => [
+      ...prev,
+      {
+        id: `sub-${Date.now()}-${prev.length}`,
+        name: '',
+        code: '',
+        instructor: '',
+        color: SUBJECT_PALETTE[prev.length % SUBJECT_PALETTE.length],
+        minAttendance: '',
+        conductedOffset: 0,
+        attendedOffset: 0,
+      },
+    ]);
+  };
+
+  const updateSubject = (id: string, patch: Partial<DraftSubject>) => {
+    setSubjects((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const removeSubject = (id: string) => {
+    setSubjects((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  // Merge any subject names detected by OCR timetable that aren't yet in subjects list
+  const mergedSubjectNames = useMemo(() => {
+    const names = new Set<string>();
+    subjects.forEach((s) => {
+      if (s.name.trim()) names.add(s.name.trim());
+    });
+    timetableRows.forEach((r) => {
+      if (r.subjectName.trim()) names.add(r.subjectName.trim());
+    });
+    return Array.from(names);
+  }, [subjects, timetableRows]);
+
+  const handleFinish = async () => {
+    setError(null);
+    if (!name.trim() || !collegeName.trim()) {
+      setError('Please enter your name and college name.');
+      setStep(1);
+      return;
+    }
+    if (!semesterStartDate || !semesterEndDate || semesterEndDate < semesterStartDate) {
+      setError('Please configure valid semester start and end dates.');
+      setStep(1);
+      return;
+    }
+
+    // Build final subject list combining explicit subjects + any newly extracted timetable subjects
+    const explicitSubjects = subjects.filter((s) => s.name.trim().length > 0);
+    const knownNames = new Set(explicitSubjects.map((s) => s.name.trim().toLowerCase()));
+    const extraFromTimetable: DraftSubject[] = [];
+
+    timetableRows.forEach((row, idx) => {
+      const trimmed = row.subjectName.trim();
+      if (trimmed && !knownNames.has(trimmed.toLowerCase())) {
+        knownNames.add(trimmed.toLowerCase());
+        extraFromTimetable.push({
+          id: `auto-${idx}`,
+          name: trimmed,
+          code: row.subjectCode || '',
+          instructor: row.instructor || '',
+          color: SUBJECT_PALETTE[(explicitSubjects.length + extraFromTimetable.length) % SUBJECT_PALETTE.length],
+          minAttendance: '',
+          conductedOffset: 0,
+          attendedOffset: 0,
+        });
+      }
+    });
+
+    const finalSubjects = [...explicitSubjects, ...extraFromTimetable];
+
+    setSaving(true);
+    try {
+      await apiRequest('/api/onboarding/complete', getToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          profile: {
+            name: name.trim(),
+            collegeName: collegeName.trim(),
+            department: department.trim(),
+            semester: semester.trim(),
+            section: section.trim(),
+            defaultMinAttendance,
+            workingDays,
+            semesterStartDate,
+            semesterEndDate,
+          },
+          subjects: finalSubjects.map((s) => ({
+            name: s.name.trim(),
+            code: s.code.trim(),
+            instructor: s.instructor.trim(),
+            color: s.color,
+            minAttendance: s.minAttendance === '' ? null : Number(s.minAttendance),
+            conductedOffset: Math.max(0, Number(s.conductedOffset) || 0),
+            attendedOffset: Math.min(
+              Math.max(0, Number(s.conductedOffset) || 0),
+              Math.max(0, Number(s.attendedOffset) || 0)
+            ),
+          })),
+          timetableSlots: timetableRows
+            .filter((r) => r.subjectName.trim().length > 0)
+            .map((r) => ({
+              subjectName: r.subjectName.trim(),
+              dayOfWeek: r.dayOfWeek,
+              startTime: r.startTime,
+              endTime: r.endTime,
+              room: r.room.trim(),
+              sessionType: r.sessionType,
+            })),
+          academicEvents: calendarRows
+            .filter((ev) => ev.title.trim().length > 0 && ev.startDate)
+            .map((ev) => ({
+              title: ev.title.trim(),
+              eventType: ev.eventType,
+              startDate: ev.startDate,
+              endDate: ev.endDate || ev.startDate,
+              affectsAttendance: ev.affectsAttendance,
+              substituteDayOfWeek: ev.substituteDayOfWeek,
+              description: ev.description,
+            })),
+        }),
+      });
+      await onComplete();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save setup.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] py-10 px-4 sm:px-6">
+      <div className="max-w-4xl mx-auto">
+        <div className="mb-8 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium text-blue-600 mb-1">AttendWise Setup</p>
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+              Configure your semester and attendance rules
+            </h1>
+            <p className="text-sm text-slate-600 mt-1">
+              Set up your profile, subjects, weekly timetable, and college calendar for accurate forecasting.
+            </p>
+          </div>
+          <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
+            Step {step} of 4
+          </div>
+        </div>
+
+        {/* Stepper Tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-6">
+          {[
+            { num: 1, label: 'Student & Semester' },
+            { num: 2, label: 'Subjects & Rules' },
+            { num: 3, label: 'Weekly Timetable' },
+            { num: 4, label: 'Academic Calendar' },
+          ].map((item) => (
+            <button
+              key={item.num}
+              type="button"
+              onClick={() => setStep(item.num)}
+              className={`px-3 py-2.5 rounded-lg border text-left transition-colors ${
+                step === item.num
+                  ? 'bg-white border-blue-600 text-slate-900 shadow-xs'
+                  : step > item.num
+                  ? 'bg-white border-slate-200 text-slate-700'
+                  : 'bg-slate-100/70 border-slate-200 text-slate-500'
+              }`}
+            >
+              <div className="text-[11px] font-mono text-slate-500">0{item.num}</div>
+              <div className="text-xs font-semibold truncate">{item.label}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
+          {error && (
+            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+              {error}
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">Student &amp; College Details</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure your academic term, working days, and institutional attendance requirement.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Aarav Sharma"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    College / University Name
+                  </label>
+                  <input
+                    type="text"
+                    value={collegeName}
+                    onChange={(e) => setCollegeName(e.target.value)}
+                    placeholder="e.g. RV College of Engineering"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Department
+                  </label>
+                  <input
+                    type="text"
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    placeholder="e.g. Computer Science & Engineering"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Semester
+                    </label>
+                    <input
+                      type="text"
+                      value={semester}
+                      onChange={(e) => setSemester(e.target.value)}
+                      placeholder="e.g. 5th Sem"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Section
+                    </label>
+                    <input
+                      type="text"
+                      value={section}
+                      onChange={(e) => setSection(e.target.value)}
+                      placeholder="e.g. B"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Minimum Attendance (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={0.5}
+                    value={defaultMinAttendance}
+                    onChange={(e) => setDefaultMinAttendance(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">Default institutional threshold is 75%.</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Semester Start Date
+                  </label>
+                  <input
+                    type="date"
+                    value={semesterStartDate}
+                    onChange={(e) => setSemesterStartDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Semester End Date
+                  </label>
+                  <input
+                    type="date"
+                    value={semesterEndDate}
+                    onChange={(e) => setSemesterEndDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-2">
+                  College Working Days
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {WEEKDAYS.map((wd) => {
+                    const active = workingDays.includes(wd.value);
+                    return (
+                      <button
+                        key={wd.value}
+                        type="button"
+                        onClick={() => toggleWorkingDay(wd.value)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {wd.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">Subjects &amp; Existing Counts</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Add your courses. If classes have already started this semester, enter conducted &amp; attended counts so far.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={addSubject}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Subject
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {subjects.map((sub, idx) => (
+                  <div
+                    key={sub.id}
+                    className="p-4 border border-slate-200 rounded-lg bg-slate-50/40 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+                  >
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Subject Name {idx === 0 ? '' : ''}
+                      </label>
+                      <input
+                        type="text"
+                        value={sub.name}
+                        onChange={(e) => updateSubject(sub.id, { name: e.target.value })}
+                        placeholder="e.g. Java Programming"
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Code
+                      </label>
+                      <input
+                        type="text"
+                        value={sub.code}
+                        onChange={(e) => updateSubject(sub.id, { code: e.target.value })}
+                        placeholder="CS301"
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Conducted So Far
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={sub.conductedOffset}
+                        onChange={(e) =>
+                          updateSubject(sub.id, { conductedOffset: Number(e.target.value) })
+                        }
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Attended So Far
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={sub.conductedOffset}
+                        value={sub.attendedOffset}
+                        onChange={(e) =>
+                          updateSubject(sub.id, { attendedOffset: Number(e.target.value) })
+                        }
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Min % (Optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={sub.minAttendance}
+                        onChange={(e) => updateSubject(sub.id, { minAttendance: e.target.value })}
+                        placeholder={`${defaultMinAttendance}%`}
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-1 flex items-center justify-between sm:justify-end gap-2">
+                      <input
+                        type="color"
+                        value={sub.color}
+                        onChange={(e) => updateSubject(sub.id, { color: e.target.value })}
+                        aria-label="Subject color"
+                        className="w-7 h-7 rounded border border-slate-200 cursor-pointer bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeSubject(sub.id)}
+                        aria-label="Remove subject"
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">Weekly Timetable</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Upload your timetable photo, PDF, or Excel file for automatic extraction, or enter weekly class slots manually.
+                </p>
+              </div>
+              <TimetableImporter
+                rows={timetableRows}
+                onChange={setTimetableRows}
+                availableSubjectNames={mergedSubjectNames}
+              />
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">College Academic Calendar</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Import holidays, exam schedules, vacations, and special working days so future forecasts exclude non-instructional days automatically.
+                </p>
+              </div>
+              <CalendarImporter rows={calendarRows} onChange={setCalendarRows} />
+            </div>
+          )}
+
+          <div className="pt-5 border-t border-slate-100 flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => setStep((s) => Math.max(1, s - 1))}
+              disabled={step === 1 || saving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg disabled:opacity-40 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </button>
+
+            <div className="flex items-center gap-3">
+              {step < 4 ? (
+                <button
+                  type="button"
+                  onClick={() => setStep((s) => Math.min(4, s + 1))}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+                >
+                  Continue
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleFinish}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-60 transition-colors"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Saving Workspace...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Finish &amp; Open AttendWise
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

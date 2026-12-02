@@ -1,0 +1,664 @@
+import React, { useState } from 'react';
+import { Edit2, Plus, Trash2, X } from 'lucide-react';
+import {
+  AttendanceRecord,
+  Subject,
+  SubjectForecast,
+  TimetableSlot,
+} from '../types/attendwise.ts';
+import { formatPct, RiskLabel } from './StatusText.tsx';
+
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const PALETTE = ['#2563EB', '#0D9488', '#7C3AED', '#D97706', '#E11D48', '#059669'];
+
+interface Props {
+  defaultMinAttendance: number;
+  forecasts: SubjectForecast[];
+  timetableSlots: TimetableSlot[];
+  attendanceRecords: AttendanceRecord[];
+  todayDate: string;
+  onCreateSubject: (payload: Omit<Subject, 'id' | 'userId'>) => Promise<void>;
+  onUpdateSubject: (id: number, payload: Partial<Subject>) => Promise<void>;
+  onDeleteSubject: (id: number) => Promise<void>;
+  onAddSlot: (payload: Omit<TimetableSlot, 'id' | 'userId'>) => Promise<void>;
+  onDeleteSlot: (id: number) => Promise<void>;
+  onLogAttendance: (payload: {
+    subjectId: number;
+    date: string;
+    startTime: string;
+    endTime: string;
+    status: 'attended' | 'missed' | 'cancelled';
+    notes: string;
+  }) => Promise<void>;
+  onDeleteRecord: (id: number) => Promise<void>;
+}
+
+export function AttendanceView({
+  defaultMinAttendance,
+  forecasts,
+  timetableSlots,
+  attendanceRecords,
+  todayDate,
+  onCreateSubject,
+  onUpdateSubject,
+  onDeleteSubject,
+  onAddSlot,
+  onDeleteSlot,
+  onLogAttendance,
+  onDeleteRecord,
+}: Props) {
+  const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
+  const [showAddSubject, setShowAddSubject] = useState(false);
+
+  // Subject form state
+  const [sName, setSName] = useState('');
+  const [sCode, setSCode] = useState('');
+  const [sInstructor, setSInstructor] = useState('');
+  const [sColor, setSColor] = useState(PALETTE[0]);
+  const [sMin, setSMin] = useState('');
+  const [sConducted, setSConducted] = useState(0);
+  const [sAttended, setSAttended] = useState(0);
+
+  // Quick log session form
+  const [logSubjId, setLogSubjId] = useState<number>(forecasts[0]?.subject.id || 0);
+  const [logDate, setLogDate] = useState(todayDate);
+  const [logStatus, setLogStatus] = useState<'attended' | 'missed' | 'cancelled'>('attended');
+  const [logNotes, setLogNotes] = useState('');
+
+  // Quick timetable slot form
+  const [slotSubjId, setSlotSubjId] = useState<number>(forecasts[0]?.subject.id || 0);
+  const [slotDay, setSlotDay] = useState<number>(1);
+  const [slotStart, setSlotStart] = useState('09:00');
+  const [slotEnd, setSlotEnd] = useState('10:00');
+  const [slotRoom, setSlotRoom] = useState('');
+
+  const openAddSubject = () => {
+    setEditingSubject(null);
+    setSName('');
+    setSCode('');
+    setSInstructor('');
+    setSColor(PALETTE[forecasts.length % PALETTE.length]);
+    setSMin('');
+    setSConducted(0);
+    setSAttended(0);
+    setShowAddSubject(true);
+  };
+
+  const openEditSubject = (sub: Subject) => {
+    setEditingSubject(sub);
+    setSName(sub.name);
+    setSCode(sub.code);
+    setSInstructor(sub.instructor);
+    setSColor(sub.color);
+    setSMin(sub.minAttendance !== null && sub.minAttendance !== undefined ? String(sub.minAttendance) : '');
+    setSConducted(sub.conductedOffset);
+    setSAttended(sub.attendedOffset);
+    setShowAddSubject(true);
+  };
+
+  const handleSaveSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sName.trim()) return;
+    const conductedOffset = Math.max(0, Number(sConducted) || 0);
+    const attendedOffset = Math.min(conductedOffset, Math.max(0, Number(sAttended) || 0));
+    const payload = {
+      name: sName.trim(),
+      code: sCode.trim(),
+      instructor: sInstructor.trim(),
+      color: sColor,
+      minAttendance: sMin === '' ? null : Number(sMin),
+      conductedOffset,
+      attendedOffset,
+    };
+    if (editingSubject) {
+      await onUpdateSubject(editingSubject.id, payload);
+    } else {
+      await onCreateSubject(payload);
+    }
+    setShowAddSubject(false);
+  };
+
+  const handleQuickLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sid = logSubjId || forecasts[0]?.subject.id;
+    if (!sid) return;
+    await onLogAttendance({
+      subjectId: sid,
+      date: logDate,
+      startTime: '09:00',
+      endTime: '10:00',
+      status: logStatus,
+      notes: logNotes.trim(),
+    });
+    setLogNotes('');
+  };
+
+  const handleAddSlot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sid = slotSubjId || forecasts[0]?.subject.id;
+    if (!sid) return;
+    await onAddSlot({
+      subjectId: sid,
+      dayOfWeek: slotDay,
+      startTime: slotStart,
+      endTime: slotEnd,
+      room: slotRoom.trim(),
+      sessionType: 'lecture',
+    });
+    setSlotRoom('');
+  };
+
+  const subjectMap = new Map(forecasts.map((f) => [f.subject.id, f.subject]));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Subject-Wise Attendance Tracker</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Track conducted, attended, missed classes, custom thresholds, and recovery requirements per course.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openAddSubject}
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Subject
+        </button>
+      </div>
+
+      {/* Subject Cards Grid */}
+      {forecasts.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+          <p className="text-sm font-medium text-slate-800">No subjects added yet</p>
+          <p className="text-xs text-slate-500 mt-1 mb-4">
+            Add your first college subject to start tracking attendance and projections.
+          </p>
+          <button
+            type="button"
+            onClick={openAddSubject}
+            className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+          >
+            Add First Subject
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {forecasts.map((f) => {
+            const pct = f.currentPercentage ?? 0;
+            const barColor =
+              f.status === 'critical'
+                ? 'bg-red-500'
+                : f.status === 'warning'
+                ? 'bg-amber-500'
+                : f.status === 'safe'
+                ? 'bg-emerald-500'
+                : 'bg-slate-300';
+            return (
+              <div
+                key={f.subject.id}
+                className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: f.subject.color }}
+                        />
+                        <h3 className="text-sm font-semibold text-slate-900 truncate">
+                          {f.subject.name}
+                        </h3>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {f.subject.code || 'No code'}
+                        {f.subject.instructor ? ` · ${f.subject.instructor}` : ''}
+                        {` · Req ${f.requiredPercentage}%`}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditSubject(f.subject)}
+                        aria-label={`Edit ${f.subject.name}`}
+                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSubject(f.subject.id)}
+                        aria-label={`Delete ${f.subject.name}`}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-baseline justify-between">
+                    <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {formatPct(f.currentPercentage)}
+                    </div>
+                    <RiskLabel status={f.status} />
+                  </div>
+
+                  <div className="relative h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${barColor} transition-all`}
+                      style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                    />
+                    <div
+                      className="absolute top-0 bottom-0 w-0.5 bg-slate-800/60"
+                      style={{ left: `${f.requiredPercentage}%` }}
+                      title={`Minimum required: ${f.requiredPercentage}%`}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                    <div>
+                      <div className="text-slate-500">Conducted</div>
+                      <div className="font-mono tabular-nums font-semibold text-slate-900">
+                        {f.conducted}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Attended</div>
+                      <div className="font-mono tabular-nums font-semibold text-emerald-700">
+                        {f.attended}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Missed</div>
+                      <div className="font-mono tabular-nums font-semibold text-red-700">
+                        {f.missed}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 text-xs space-y-1">
+                  {f.status === 'critical' ? (
+                    <p className="text-red-700 font-medium">
+                      {f.classesNeededToRecover !== null
+                        ? `Attend ${f.classesNeededToRecover} consecutive class${
+                            f.classesNeededToRecover === 1 ? '' : 'es'
+                          } to recover ${f.requiredPercentage}%.`
+                        : `Mathematically unable to reach ${f.requiredPercentage}%.`}
+                    </p>
+                  ) : f.status === 'no_data' ? (
+                    <p className="text-slate-500">
+                      {f.upcomingClassesCount} upcoming classes scheduled this semester.
+                    </p>
+                  ) : (
+                    <p className="text-slate-700">
+                      Can miss <span className="font-mono font-semibold">{f.maxAdditionalMissableSemester}</span>{' '}
+                      more across semester ({f.safeConsecutiveSkipsNow} consecutive right now).
+                    </p>
+                  )}
+                  <p className="text-slate-500 font-mono tabular-nums">
+                    Upcoming: {f.upcomingClassesCount} · Proj. End: {formatPct(f.projectedPercentage)}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Quick Session Logger + Weekly Timetable Editor */}
+      {forecasts.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <form
+            onSubmit={handleQuickLog}
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Log Manual Attendance Entry</h2>
+              <p className="text-xs text-slate-500">
+                Record an individual class session or correction. Updates all projections immediately.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                <select
+                  value={logSubjId || forecasts[0]?.subject.id}
+                  onChange={(e) => setLogSubjId(Number(e.target.value))}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  {forecasts.map((f) => (
+                    <option key={f.subject.id} value={f.subject.id}>
+                      {f.subject.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
+                <input
+                  type="date"
+                  value={logDate}
+                  onChange={(e) => setLogDate(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+                <select
+                  value={logStatus}
+                  onChange={(e) =>
+                    setLogStatus(e.target.value as 'attended' | 'missed' | 'cancelled')
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  <option value="attended">Attended</option>
+                  <option value="missed">Missed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={logNotes}
+                  onChange={(e) => setLogNotes(e.target.value)}
+                  placeholder="Optional note"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+            >
+              Record Entry
+            </button>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Weekly Timetable Slots</h2>
+              <p className="text-xs text-slate-500">
+                Add or remove recurring weekly slots used to forecast upcoming classes.
+              </p>
+            </div>
+            <form onSubmit={handleAddSlot} className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
+              <div className="col-span-2">
+                <label className="block text-[11px] text-slate-600 mb-1">Subject</label>
+                <select
+                  value={slotSubjId || forecasts[0]?.subject.id}
+                  onChange={(e) => setSlotSubjId(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                >
+                  {forecasts.map((f) => (
+                    <option key={f.subject.id} value={f.subject.id}>
+                      {f.subject.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">Day</label>
+                <select
+                  value={slotDay}
+                  onChange={(e) => setSlotDay(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                >
+                  {DAY_NAMES.map((dn, idx) => (
+                    <option key={dn} value={idx}>
+                      {dn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">Start</label>
+                <input
+                  type="time"
+                  value={slotStart}
+                  onChange={(e) => setSlotStart(e.target.value)}
+                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">End</label>
+                <input
+                  type="time"
+                  value={slotEnd}
+                  onChange={(e) => setSlotEnd(e.target.value)}
+                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded"
+              >
+                Add
+              </button>
+            </form>
+
+            <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg">
+              {timetableSlots.length === 0 ? (
+                <p className="p-3 text-xs text-slate-500">No weekly slots defined.</p>
+              ) : (
+                timetableSlots.map((sl) => (
+                  <div
+                    key={sl.id}
+                    className="px-3 py-2 flex items-center justify-between text-xs"
+                  >
+                    <div className="truncate">
+                      <span className="font-medium text-slate-900">
+                        {subjectMap.get(sl.subjectId)?.name || 'Subject'}
+                      </span>{' '}
+                      <span className="text-slate-500 font-mono">
+                        · {DAY_NAMES[sl.dayOfWeek]} {sl.startTime}–{sl.endTime}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSlot(sl.id)}
+                      className="text-slate-400 hover:text-red-600 p-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Attendance History */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Recorded Attendance History</h2>
+            <p className="text-xs text-slate-500">
+              Individual class logs recorded via calendar, location check-in, or manual entry
+            </p>
+          </div>
+          <span className="text-xs font-mono text-slate-500">{attendanceRecords.length} entries</span>
+        </div>
+        {attendanceRecords.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            No individual session logs recorded yet. Baseline subject counts are editable on each subject card above.
+          </div>
+        ) : (
+          <div className="overflow-x-auto max-h-72 overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="py-2.5 px-4 font-medium">Date</th>
+                  <th className="py-2.5 px-3 font-medium">Subject</th>
+                  <th className="py-2.5 px-3 font-medium">Time</th>
+                  <th className="py-2.5 px-3 font-medium">Status</th>
+                  <th className="py-2.5 px-3 font-medium">Method</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Delete</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {attendanceRecords.slice(0, 50).map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-700">{r.date}</td>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      {subjectMap.get(r.subjectId)?.name || 'Subject'}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
+                      {r.startTime}–{r.endTime}
+                    </td>
+                    <td className="py-2.5 px-3 capitalize font-medium text-slate-800">
+                      {r.status}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-500 capitalize">
+                      {r.verificationMethod.replace(/_/g, ' ')}
+                    </td>
+                    <td className="py-2.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onDeleteRecord(r.id)}
+                        className="p-1 text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add/Edit Subject Modal */}
+      {showAddSubject && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveSubject}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">
+                {editingSubject ? `Edit ${editingSubject.name}` : 'Add Subject'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddSubject(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Subject Name</label>
+                <input
+                  type="text"
+                  required
+                  value={sName}
+                  onChange={(e) => setSName(e.target.value)}
+                  placeholder="e.g. Operating Systems"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Course Code</label>
+                  <input
+                    type="text"
+                    value={sCode}
+                    onChange={(e) => setSCode(e.target.value)}
+                    placeholder="CS303"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Instructor</label>
+                  <input
+                    type="text"
+                    value={sInstructor}
+                    onChange={(e) => setSInstructor(e.target.value)}
+                    placeholder="Dr. Patel"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Baseline Conducted
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={sConducted}
+                    onChange={(e) => setSConducted(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Baseline Attended
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={sConducted}
+                    value={sAttended}
+                    onChange={(e) => setSAttended(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3 items-center">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Custom Min % (Blank = {defaultMinAttendance}%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={sMin}
+                    onChange={(e) => setSMin(e.target.value)}
+                    placeholder={`${defaultMinAttendance}`}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Color</label>
+                  <input
+                    type="color"
+                    value={sColor}
+                    onChange={(e) => setSColor(e.target.value)}
+                    className="w-full h-9 rounded border border-slate-200 cursor-pointer bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddSubject(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              >
+                Save Subject
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

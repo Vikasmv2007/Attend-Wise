@@ -1,0 +1,274 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculatePercentage,
+  classifyRiskStatus,
+  computeClassesNeededToRecover,
+  computeMaxAdditionalMissableSemester,
+  computeSafeConsecutiveSkipsNow,
+  computeSubjectForecasts,
+  EngineInput,
+  getEffectiveSessionsForDate,
+  simulateDayAbsence,
+} from '../attendanceEngine.ts';
+import { Subject, TimetableSlot } from '../../types/attendwise.ts';
+
+function makeBaseInput(overrides: Partial<EngineInput> = {}): EngineInput {
+  const subjects: Subject[] = [
+    {
+      id: 1,
+      name: 'Java Programming',
+      code: 'CS301',
+      instructor: 'Dr. Rao',
+      color: '#2563EB',
+      minAttendance: null,
+      conductedOffset: 40,
+      attendedOffset: 32,
+    },
+    {
+      id: 2,
+      name: 'Computer Networks',
+      code: 'CS302',
+      instructor: 'Prof. Nair',
+      color: '#0D9488',
+      minAttendance: null,
+      conductedOffset: 35,
+      attendedOffset: 24,
+    },
+    {
+      id: 3,
+      name: 'Operating Systems',
+      code: 'CS303',
+      instructor: 'Dr. Patel',
+      color: '#7C3AED',
+      minAttendance: 80, // Subject-specific rule
+      conductedOffset: 30,
+      attendedOffset: 25,
+    },
+  ];
+
+  // 2026-12-07 is a Monday (dayOfWeek = 1)
+  const timetableSlots: TimetableSlot[] = [
+    { id: 101, subjectId: 1, dayOfWeek: 1, startTime: '09:00', endTime: '10:00', room: 'A101', sessionType: 'lecture' },
+    { id: 102, subjectId: 2, dayOfWeek: 1, startTime: '11:30', endTime: '12:30', room: 'A102', sessionType: 'lecture' },
+    { id: 103, subjectId: 3, dayOfWeek: 1, startTime: '13:30', endTime: '14:30', room: 'A103', sessionType: 'lecture' },
+    { id: 104, subjectId: 1, dayOfWeek: 3, startTime: '09:00', endTime: '10:00', room: 'A101', sessionType: 'lecture' },
+  ];
+
+  return {
+    subjects,
+    timetableSlots,
+    academicEvents: [],
+    attendanceRecords: [],
+    plannedAbsences: [],
+    workingDays: [1, 2, 3, 4, 5],
+    defaultMinAttendance: 75,
+    semesterStartDate: '2026-08-01',
+    semesterEndDate: '2026-12-18',
+    referenceDate: '2026-12-07',
+    ...overrides,
+  };
+}
+
+test('Attendance exactly at 75% allows 0 immediate skips and needs 0 recovery classes', () => {
+  const pct = calculatePercentage(30, 40);
+  assert.equal(pct, 75);
+  assert.equal(classifyRiskStatus(pct, 75), 'warning'); // Within 5% warning band
+  assert.equal(computeClassesNeededToRecover(30, 40, 75), 0);
+  assert.equal(computeSafeConsecutiveSkipsNow(30, 40, 75), 0);
+});
+
+test('Attendance above 75% (32/40 = 80%) calculates safe immediate skips and semester margin', () => {
+  const pct = calculatePercentage(32, 40);
+  assert.equal(pct, 80);
+  assert.equal(classifyRiskStatus(pct, 75), 'safe');
+  // 32 / 0.75 = 42.66 -> floor 42 -> 2 skips right now (32/42=76.19%, 32/43=74.42%)
+  assert.equal(computeSafeConsecutiveSkipsNow(32, 40, 75), 2);
+  // With 4 upcoming classes (total 44, min attended = ceil(0.75*44)=33, max attendable = 36 => 3 skips across semester)
+  assert.equal(computeMaxAdditionalMissableSemester(32, 40, 4, 0, 75), 3);
+});
+
+test('Attendance below 75% (24/35 = 68.57%) computes exact recovery classes', () => {
+  const pct = calculatePercentage(24, 35);
+  assert.ok(pct !== null && Math.abs(pct - 68.5714) < 0.01);
+  assert.equal(classifyRiskStatus(pct, 75), 'critical');
+  // (24 + 9) / (35 + 9) = 33 / 44 = 75%
+  assert.equal(computeClassesNeededToRecover(24, 35, 75), 9);
+  assert.equal(computeSafeConsecutiveSkipsNow(24, 35, 75), 0);
+});
+
+test('No classes conducted yet never falsely reports attendance-safe', () => {
+  const input = makeBaseInput({
+    subjects: [
+      {
+        id: 10,
+        name: 'Algorithms',
+        code: 'CS401',
+        instructor: '',
+        color: '#2563EB',
+        minAttendance: null,
+        conductedOffset: 0,
+        attendedOffset: 0,
+      },
+    ],
+    timetableSlots: [],
+  });
+  const [fc] = computeSubjectForecasts(input);
+  assert.equal(fc.currentPercentage, null);
+  assert.equal(fc.status, 'no_data');
+  assert.equal(fc.maxAdditionalMissableSemester, 0);
+});
+
+test('Different subjects support different minimum attendance rules (e.g. 80% for OS)', () => {
+  const input = makeBaseInput();
+  const forecasts = computeSubjectForecasts(input);
+  const os = forecasts.find((f) => f.subject.id === 3)!;
+  assert.equal(os.requiredPercentage, 80);
+  // OS is 25/30 = 83.33%. With 80% required: 25/0.8 = 31.25 -> 1 immediate skip
+  assert.equal(os.safeConsecutiveSkipsNow, 1);
+});
+
+test('College holidays exclude scheduled classes from future projections', () => {
+  const base = makeBaseInput();
+  const baseForecast = computeSubjectForecasts(base).find((f) => f.subject.id === 1)!;
+
+  const withHoliday = makeBaseInput({
+    academicEvents: [
+      {
+        id: 1,
+        title: 'Founders Day',
+        eventType: 'college_holiday',
+        startDate: '2026-12-07',
+        endDate: '2026-12-07',
+        affectsAttendance: true,
+        substituteDayOfWeek: null,
+        description: '',
+      },
+    ],
+  });
+  const holidaySessions = getEffectiveSessionsForDate('2026-12-07', withHoliday);
+  assert.equal(holidaySessions.length, 0);
+
+  const holidayForecast = computeSubjectForecasts(withHoliday).find((f) => f.subject.id === 1)!;
+  assert.equal(holidayForecast.upcomingClassesCount, baseForecast.upcomingClassesCount - 1);
+});
+
+test('Special working day on Saturday with substitute Monday timetable adds scheduled classes', () => {
+  // 2026-12-12 is Saturday (dayOfWeek = 6, normally non-working)
+  const base = makeBaseInput();
+  assert.equal(getEffectiveSessionsForDate('2026-12-12', base).length, 0);
+
+  const withSpecial = makeBaseInput({
+    academicEvents: [
+      {
+        id: 2,
+        title: 'Saturday Working (Monday Timetable)',
+        eventType: 'special_working_day',
+        startDate: '2026-12-12',
+        endDate: '2026-12-12',
+        affectsAttendance: true,
+        substituteDayOfWeek: 1,
+        description: '',
+      },
+    ],
+  });
+  const sessions = getEffectiveSessionsForDate('2026-12-12', withSpecial);
+  assert.equal(sessions.length, 3);
+  assert.equal(sessions[0].subjectName, 'Java Programming');
+});
+
+test('Cancelled classes are excluded from conducted and future upcoming classes', () => {
+  const base = makeBaseInput();
+  const baseJava = computeSubjectForecasts(base).find((f) => f.subject.id === 1)!;
+
+  const withCancelled = makeBaseInput({
+    attendanceRecords: [
+      {
+        id: 50,
+        subjectId: 1,
+        slotId: 101,
+        date: '2026-12-07',
+        startTime: '09:00',
+        endTime: '10:00',
+        status: 'cancelled',
+        verificationMethod: 'manual',
+        notes: 'Prof out of town',
+      },
+    ],
+  });
+  const cancelledJava = computeSubjectForecasts(withCancelled).find((f) => f.subject.id === 1)!;
+  assert.equal(cancelledJava.conducted, baseJava.conducted);
+  assert.equal(cancelledJava.upcomingClassesCount, baseJava.upcomingClassesCount - 1);
+});
+
+test('Full-day absence simulation warns on at-risk subjects and keeps planned absences separate from actual attendance', () => {
+  const withPlan = makeBaseInput({
+    plannedAbsences: [
+      {
+        id: 77,
+        date: '2026-12-07',
+        subjectId: null,
+        slotId: null,
+        reason: 'Hackathon travel',
+        status: 'active',
+      },
+    ],
+  });
+
+  // Actual conducted/missed must NOT be mutated by planned absence
+  const forecasts = computeSubjectForecasts(withPlan);
+  const java = forecasts.find((f) => f.subject.id === 1)!;
+  assert.equal(java.conducted, 40);
+  assert.equal(java.attended, 32);
+  assert.equal(java.missed, 8);
+  assert.equal(java.plannedAbsencesCount, 1);
+
+  const sim = simulateDayAbsence('2026-12-07', withPlan);
+  assert.equal(sim.hasFullDayPlannedAbsence, true);
+  assert.equal(sim.subjectImpacts.length, 3);
+  const cnImpact = sim.subjectImpacts.find((s) => s.subjectId === 2)!;
+  assert.equal(cnImpact.keepsAboveRequiredImmediate, false);
+  assert.equal(sim.hasAnyAtRisk, true);
+});
+
+test('Cancelling a planned absence restores projected attendance', () => {
+  const activePlan = makeBaseInput({
+    plannedAbsences: [
+      { id: 88, date: '2026-12-07', subjectId: 1, slotId: 101, reason: 'Errand', status: 'active' },
+    ],
+  });
+  const cancelledPlan = makeBaseInput({
+    plannedAbsences: [
+      { id: 88, date: '2026-12-07', subjectId: 1, slotId: 101, reason: 'Errand', status: 'cancelled' },
+    ],
+  });
+  const f1 = computeSubjectForecasts(activePlan).find((f) => f.subject.id === 1)!;
+  const f2 = computeSubjectForecasts(cancelledPlan).find((f) => f.subject.id === 1)!;
+  assert.equal(f1.plannedAbsencesCount, 1);
+  assert.equal(f2.plannedAbsencesCount, 0);
+  assert.ok((f2.projectedPercentage ?? 0) > (f1.projectedPercentage ?? 0));
+});
+
+test('Manual attendance correction and semester ending edge cases', () => {
+  const endingToday = makeBaseInput({
+    semesterEndDate: '2026-12-07',
+    attendanceRecords: [
+      {
+        id: 99,
+        subjectId: 1,
+        slotId: 101,
+        date: '2026-12-07',
+        startTime: '09:00',
+        endTime: '10:00',
+        status: 'attended',
+        verificationMethod: 'manual',
+        notes: 'Confirmed present',
+      },
+    ],
+  });
+  const java = computeSubjectForecasts(endingToday).find((f) => f.subject.id === 1)!;
+  assert.equal(java.conducted, 41);
+  assert.equal(java.attended, 33);
+  assert.equal(java.upcomingClassesCount, 0);
+  assert.equal(java.maxAdditionalMissableSemester, 0);
+});

@@ -1,0 +1,901 @@
+import {
+  AcademicEvent,
+  AttendanceRecord,
+  AttendanceStatus,
+  CalendarSessionInstance,
+  DayAbsenceSimulation,
+  DaySubjectImpact,
+  GeneratedNotification,
+  NotificationPreferences,
+  PlannedAbsence,
+  ProductivityEvent,
+  RiskStatus,
+  Subject,
+  SubjectForecast,
+  TimetableSlot,
+} from '../types/attendwise.ts';
+
+const EPSILON = 1e-9;
+
+export function parseISODate(dateStr: string): Date {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+}
+
+export function formatISODate(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getLocalTodayISO(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDays(dateStr: string, days: number): string {
+  const dt = parseISODate(dateStr);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return formatISODate(dt);
+}
+
+export function getDayOfWeek(dateStr: string): number {
+  return parseISODate(dateStr).getUTCDay();
+}
+
+export function eachDateInRange(startDate: string, endDate: string): string[] {
+  if (!startDate || !endDate || startDate > endDate) return [];
+  const dates: string[] = [];
+  let cursor = startDate;
+  let guard = 0;
+  while (cursor <= endDate && guard < 400) {
+    dates.push(cursor);
+    cursor = addDays(cursor, 1);
+    guard++;
+  }
+  return dates;
+}
+
+export function calculatePercentage(attended: number, conducted: number): number | null {
+  if (conducted <= 0) return null;
+  return (attended / conducted) * 100;
+}
+
+export function classifyRiskStatus(
+  percentage: number | null,
+  requiredPercentage: number,
+  warningBuffer: number = 5
+): RiskStatus {
+  if (percentage === null) return 'no_data';
+  if (percentage + EPSILON < requiredPercentage) return 'critical';
+  if (percentage + EPSILON < requiredPercentage + warningBuffer) return 'warning';
+  return 'safe';
+}
+
+/**
+ * Computes exact minimum consecutive attended classes needed to reach `requiredPercentage`.
+ * Returns null if impossible (e.g. 100% required with >= 1 already missed).
+ */
+export function computeClassesNeededToRecover(
+  attended: number,
+  conducted: number,
+  requiredPercentage: number
+): number | null {
+  if (conducted <= 0) return 0;
+  if (attended * 100 >= requiredPercentage * conducted - EPSILON) return 0;
+  if (requiredPercentage >= 100) {
+    return attended === conducted ? 0 : null;
+  }
+  const r = requiredPercentage / 100;
+  const raw = (r * conducted - attended) / (1 - r);
+  const needed = Math.ceil(raw - EPSILON);
+  return Math.max(0, needed);
+}
+
+/**
+ * Computes max consecutive classes that can be missed immediately without dropping current
+ * percentage below `requiredPercentage` (accounting for already planned absences).
+ */
+export function computeSafeConsecutiveSkipsNow(
+  attended: number,
+  conducted: number,
+  requiredPercentage: number,
+  alreadyPlannedAbsences: number = 0
+): number {
+  if (conducted <= 0 || attended <= 0) return 0;
+  if (requiredPercentage <= 0) return 999;
+  const r = requiredPercentage / 100;
+  if (attended * 100 < requiredPercentage * (conducted + alreadyPlannedAbsences) - EPSILON) {
+    return 0;
+  }
+  const maxTotalConducted = Math.floor(attended / r + EPSILON);
+  return Math.max(0, maxTotalConducted - conducted - alreadyPlannedAbsences);
+}
+
+/**
+ * Computes max additional classes missable across the remaining semester while ending >= requiredPercentage,
+ * factoring in `upcomingClassesCount` and `alreadyPlannedAbsences`.
+ */
+export function computeMaxAdditionalMissableSemester(
+  attended: number,
+  conducted: number,
+  upcomingClassesCount: number,
+  alreadyPlannedAbsences: number,
+  requiredPercentage: number
+): number {
+  const totalAtEnd = conducted + upcomingClassesCount;
+  if (totalAtEnd <= 0 || upcomingClassesCount <= alreadyPlannedAbsences) return 0;
+  const minAttendedAtEnd = Math.ceil((requiredPercentage * totalAtEnd) / 100 - EPSILON);
+  const remainingAttendable = Math.max(0, upcomingClassesCount - alreadyPlannedAbsences);
+  const maxAttendableWithPlan = attended + remainingAttendable;
+  const margin = Math.max(0, maxAttendableWithPlan - minAttendedAtEnd);
+  return Math.min(remainingAttendable, margin);
+}
+
+export interface DayScheduleContext {
+  date: string;
+  isHolidayOrExcluded: boolean;
+  isSpecialWorkingDay: boolean;
+  isWorkingDay: boolean;
+  effectiveDayOfWeek: number | null;
+  blockingEvents: AcademicEvent[];
+  informationalEvents: AcademicEvent[];
+}
+
+export function resolveDayScheduleContext(
+  date: string,
+  workingDays: number[],
+  academicEvents: AcademicEvent[],
+  semesterStartDate?: string,
+  semesterEndDate?: string
+): DayScheduleContext {
+  const eventsOnDay = academicEvents.filter(
+    (ev) => ev.startDate <= date && date <= ev.endDate
+  );
+  const specialWorking = eventsOnDay.find((ev) => ev.eventType === 'special_working_day');
+  const blockingEvents = eventsOnDay.filter(
+    (ev) =>
+      ev.eventType !== 'special_working_day' &&
+      ev.affectsAttendance &&
+      ['public_holiday', 'college_holiday', 'semester_holiday', 'vacation', 'exam'].includes(
+        ev.eventType
+      )
+  );
+  const informationalEvents = eventsOnDay.filter(
+    (ev) => !blockingEvents.includes(ev) && ev.eventType !== 'special_working_day'
+  );
+
+  const outsideSemester =
+    Boolean(semesterStartDate && date < semesterStartDate) ||
+    Boolean(semesterEndDate && date > semesterEndDate);
+
+  if (outsideSemester && !specialWorking) {
+    return {
+      date,
+      isHolidayOrExcluded: blockingEvents.length > 0,
+      isSpecialWorkingDay: false,
+      isWorkingDay: false,
+      effectiveDayOfWeek: null,
+      blockingEvents,
+      informationalEvents,
+    };
+  }
+
+  if (specialWorking) {
+    const dow =
+      specialWorking.substituteDayOfWeek !== null &&
+      specialWorking.substituteDayOfWeek !== undefined
+        ? specialWorking.substituteDayOfWeek
+        : getDayOfWeek(date);
+    return {
+      date,
+      isHolidayOrExcluded: false,
+      isSpecialWorkingDay: true,
+      isWorkingDay: true,
+      effectiveDayOfWeek: dow,
+      blockingEvents,
+      informationalEvents,
+    };
+  }
+
+  if (blockingEvents.length > 0) {
+    return {
+      date,
+      isHolidayOrExcluded: true,
+      isSpecialWorkingDay: false,
+      isWorkingDay: false,
+      effectiveDayOfWeek: null,
+      blockingEvents,
+      informationalEvents,
+    };
+  }
+
+  const dow = getDayOfWeek(date);
+  const isWorking = workingDays.includes(dow);
+  return {
+    date,
+    isHolidayOrExcluded: false,
+    isSpecialWorkingDay: false,
+    isWorkingDay: isWorking,
+    effectiveDayOfWeek: isWorking ? dow : null,
+    blockingEvents,
+    informationalEvents,
+  };
+}
+
+export function findMatchingPlannedAbsence(
+  date: string,
+  subjectId: number,
+  slotId: number | null,
+  plannedAbsences: PlannedAbsence[]
+): PlannedAbsence | null {
+  const activeOnDate = plannedAbsences.filter(
+    (pa) => pa.status === 'active' && pa.date === date
+  );
+  if (activeOnDate.length === 0) return null;
+
+  const slotSpecific = activeOnDate.find(
+    (pa) => pa.slotId !== null && slotId !== null && pa.slotId === slotId
+  );
+  if (slotSpecific) return slotSpecific;
+
+  const subjectSpecific = activeOnDate.find(
+    (pa) => pa.subjectId === subjectId && pa.slotId === null
+  );
+  if (subjectSpecific) return subjectSpecific;
+
+  const fullDay = activeOnDate.find(
+    (pa) => pa.subjectId === null && pa.slotId === null
+  );
+  return fullDay || null;
+}
+
+export interface EngineInput {
+  subjects: Subject[];
+  timetableSlots: TimetableSlot[];
+  academicEvents: AcademicEvent[];
+  attendanceRecords: AttendanceRecord[];
+  plannedAbsences: PlannedAbsence[];
+  workingDays: number[];
+  defaultMinAttendance: number;
+  semesterStartDate: string;
+  semesterEndDate: string;
+  referenceDate: string;
+}
+
+export function getEffectiveSessionsForDate(
+  date: string,
+  input: Pick<
+    EngineInput,
+    | 'subjects'
+    | 'timetableSlots'
+    | 'academicEvents'
+    | 'attendanceRecords'
+    | 'plannedAbsences'
+    | 'workingDays'
+    | 'semesterStartDate'
+    | 'semesterEndDate'
+    | 'referenceDate'
+  >
+): CalendarSessionInstance[] {
+  const subjectMap = new Map(input.subjects.map((s) => [s.id, s]));
+  const dayCtx = resolveDayScheduleContext(
+    date,
+    input.workingDays,
+    input.academicEvents,
+    input.semesterStartDate,
+    input.semesterEndDate
+  );
+
+  const recordsOnDate = input.attendanceRecords.filter((r) => r.date === date);
+  const usedRecordIds = new Set<number>();
+  const instances: CalendarSessionInstance[] = [];
+
+  if (dayCtx.isWorkingDay && dayCtx.effectiveDayOfWeek !== null) {
+    const slots = input.timetableSlots
+      .filter((sl) => sl.dayOfWeek === dayCtx.effectiveDayOfWeek)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+    for (const slot of slots) {
+      const subj = subjectMap.get(slot.subjectId);
+      if (!subj) continue;
+
+      const matchedRec =
+        recordsOnDate.find((r) => r.slotId === slot.id && !usedRecordIds.has(r.id)) ||
+        recordsOnDate.find(
+          (r) =>
+            r.slotId === null &&
+            r.subjectId === slot.subjectId &&
+            r.startTime === slot.startTime &&
+            !usedRecordIds.has(r.id)
+        );
+
+      if (matchedRec) usedRecordIds.add(matchedRec.id);
+
+      const planned =
+        date >= input.referenceDate
+          ? findMatchingPlannedAbsence(date, subj.id, slot.id, input.plannedAbsences)
+          : null;
+
+      let status: AttendanceStatus = 'upcoming';
+      if (matchedRec) {
+        if (
+          matchedRec.status === 'attended' ||
+          matchedRec.status === 'missed' ||
+          matchedRec.status === 'cancelled'
+        ) {
+          status = matchedRec.status;
+        } else if (planned) {
+          status = 'planned_absence';
+        } else {
+          status = 'upcoming';
+        }
+      } else if (planned) {
+        status = 'planned_absence';
+      }
+
+      instances.push({
+        key: `${date}-slot-${slot.id}`,
+        date,
+        subjectId: subj.id,
+        subjectName: subj.name,
+        subjectCode: subj.code,
+        subjectColor: subj.color,
+        slotId: slot.id,
+        recordId: matchedRec ? matchedRec.id : null,
+        startTime: matchedRec ? matchedRec.startTime : slot.startTime,
+        endTime: matchedRec ? matchedRec.endTime : slot.endTime,
+        room: slot.room,
+        sessionType: slot.sessionType,
+        status,
+        isPlannedAbsent: Boolean(planned) && status === 'planned_absence',
+        plannedAbsenceId: planned ? planned.id : null,
+        isExtraClass: false,
+        verificationMethod: matchedRec ? matchedRec.verificationMethod : 'manual',
+        notes: matchedRec ? matchedRec.notes : '',
+      });
+    }
+  }
+
+  for (const rec of recordsOnDate) {
+    if (usedRecordIds.has(rec.id)) continue;
+    const subj = subjectMap.get(rec.subjectId);
+    if (!subj) continue;
+    const planned =
+      date >= input.referenceDate
+        ? findMatchingPlannedAbsence(date, subj.id, rec.slotId, input.plannedAbsences)
+        : null;
+
+    const status = (
+      ['attended', 'missed', 'cancelled', 'planned_absence', 'upcoming'].includes(rec.status)
+        ? rec.status
+        : 'upcoming'
+    ) as AttendanceStatus;
+
+    instances.push({
+      key: `${date}-rec-${rec.id}`,
+      date,
+      subjectId: subj.id,
+      subjectName: subj.name,
+      subjectCode: subj.code,
+      subjectColor: subj.color,
+      slotId: rec.slotId,
+      recordId: rec.id,
+      startTime: rec.startTime,
+      endTime: rec.endTime,
+      room: '',
+      sessionType: 'extra',
+      status: status === 'upcoming' && planned ? 'planned_absence' : status,
+      isPlannedAbsent: status === 'upcoming' && Boolean(planned),
+      plannedAbsenceId: planned ? planned.id : null,
+      isExtraClass: true,
+      verificationMethod: rec.verificationMethod,
+      notes: rec.notes,
+    });
+  }
+
+  return instances.sort((a, b) => a.startTime.localeCompare(b.startTime));
+}
+
+export function getFutureScheduledSessions(input: EngineInput): CalendarSessionInstance[] {
+  const end = input.semesterEndDate || addDays(input.referenceDate, 90);
+  const start = input.referenceDate;
+  if (start > end) return [];
+
+  const dates = eachDateInRange(start, end);
+  const future: CalendarSessionInstance[] = [];
+
+  for (const d of dates) {
+    const sessions = getEffectiveSessionsForDate(d, input);
+    for (const s of sessions) {
+      // Only sessions that have not yet been finalized as attended/missed/cancelled
+      if (s.status === 'upcoming' || s.status === 'planned_absence') {
+        future.push(s);
+      }
+    }
+  }
+  return future;
+}
+
+export function computeSubjectForecasts(input: EngineInput): SubjectForecast[] {
+  const futureSessions = getFutureScheduledSessions(input);
+
+  return input.subjects.map((subject) => {
+    const requiredPercentage =
+      subject.minAttendance !== null && subject.minAttendance !== undefined
+        ? subject.minAttendance
+        : input.defaultMinAttendance;
+
+    const subjectRecords = input.attendanceRecords.filter((r) => r.subjectId === subject.id);
+    const recordedAttended = subjectRecords.filter((r) => r.status === 'attended').length;
+    const recordedMissed = subjectRecords.filter((r) => r.status === 'missed').length;
+
+    const attended = Math.max(0, (subject.attendedOffset || 0) + recordedAttended);
+    const missed = Math.max(0, (subject.conductedOffset || 0) - (subject.attendedOffset || 0)) + recordedMissed;
+    const conducted = attended + missed;
+
+    const currentPercentage = calculatePercentage(attended, conducted);
+    const status = classifyRiskStatus(currentPercentage, requiredPercentage);
+
+    const subjectFuture = futureSessions.filter((s) => s.subjectId === subject.id);
+    const upcomingClassesCount = subjectFuture.length;
+    const plannedAbsencesCount = subjectFuture.filter((s) => s.isPlannedAbsent).length;
+
+    const projectedConducted = conducted + upcomingClassesCount;
+    const projectedAttended = attended + (upcomingClassesCount - plannedAbsencesCount);
+    const projectedPercentage = calculatePercentage(projectedAttended, projectedConducted);
+    const projectedStatus = classifyRiskStatus(projectedPercentage, requiredPercentage);
+
+    const maxAdditionalMissableSemester = computeMaxAdditionalMissableSemester(
+      attended,
+      conducted,
+      upcomingClassesCount,
+      plannedAbsencesCount,
+      requiredPercentage
+    );
+
+    const safeConsecutiveSkipsNow = computeSafeConsecutiveSkipsNow(
+      attended,
+      conducted,
+      requiredPercentage,
+      plannedAbsencesCount
+    );
+
+    const nextClassConducted = conducted + 1;
+    const nextClassPct = calculatePercentage(attended, nextClassConducted);
+    const wouldNextClassViolateCurrent =
+      nextClassPct === null ? false : nextClassPct + EPSILON < requiredPercentage;
+
+    const wouldNextClassViolateSemester = maxAdditionalMissableSemester < 1;
+
+    const classesNeededToRecover = computeClassesNeededToRecover(
+      attended,
+      conducted,
+      requiredPercentage
+    );
+
+    const recoveryPossibleWithinSemester =
+      classesNeededToRecover !== null && classesNeededToRecover <= upcomingClassesCount;
+
+    return {
+      subject,
+      requiredPercentage,
+      conducted,
+      attended,
+      missed,
+      currentPercentage,
+      status,
+      upcomingClassesCount,
+      plannedAbsencesCount,
+      projectedConducted,
+      projectedAttended,
+      projectedPercentage,
+      projectedStatus,
+      maxAdditionalMissableSemester,
+      safeConsecutiveSkipsNow,
+      wouldNextClassViolateCurrent,
+      wouldNextClassViolateSemester,
+      classesNeededToRecover,
+      recoveryPossibleWithinSemester,
+      nextScheduledSession: subjectFuture[0] || null,
+    };
+  });
+}
+
+export function computeOverallSummary(forecasts: SubjectForecast[], defaultMinAttendance: number) {
+  let totalConducted = 0;
+  let totalAttended = 0;
+  let totalMissed = 0;
+  let totalUpcoming = 0;
+  let totalPlannedAbsences = 0;
+  let projectedConducted = 0;
+  let projectedAttended = 0;
+
+  for (const f of forecasts) {
+    totalConducted += f.conducted;
+    totalAttended += f.attended;
+    totalMissed += f.missed;
+    totalUpcoming += f.upcomingClassesCount;
+    totalPlannedAbsences += f.plannedAbsencesCount;
+    projectedConducted += f.projectedConducted;
+    projectedAttended += f.projectedAttended;
+  }
+
+  const overallPercentage = calculatePercentage(totalAttended, totalConducted);
+  const projectedOverallPercentage = calculatePercentage(projectedAttended, projectedConducted);
+  const safeCount = forecasts.filter((f) => f.status === 'safe').length;
+  const warningCount = forecasts.filter((f) => f.status === 'warning').length;
+  const criticalCount = forecasts.filter((f) => f.status === 'critical').length;
+
+  return {
+    totalConducted,
+    totalAttended,
+    totalMissed,
+    totalUpcoming,
+    totalPlannedAbsences,
+    overallPercentage,
+    projectedOverallPercentage,
+    overallStatus: classifyRiskStatus(overallPercentage, defaultMinAttendance),
+    safeCount,
+    warningCount,
+    criticalCount,
+  };
+}
+
+export function simulateDayAbsence(
+  targetDate: string,
+  input: EngineInput
+): DayAbsenceSimulation {
+  const dayCtx = resolveDayScheduleContext(
+    targetDate,
+    input.workingDays,
+    input.academicEvents,
+    input.semesterStartDate,
+    input.semesterEndDate
+  );
+
+  const scheduledClasses = getEffectiveSessionsForDate(targetDate, input);
+  const forecasts = computeSubjectForecasts(input);
+  const forecastMap = new Map(forecasts.map((f) => [f.subject.id, f]));
+
+  const fullDayPlan = input.plannedAbsences.find(
+    (pa) =>
+      pa.status === 'active' &&
+      pa.date === targetDate &&
+      pa.subjectId === null &&
+      pa.slotId === null
+  );
+
+  // Group active/future sessions on targetDate by subjectId
+  const countBySubject = new Map<number, number>();
+  const alreadyPlannedBySubject = new Map<number, boolean>();
+
+  for (const sess of scheduledClasses) {
+    if (sess.status === 'cancelled') continue;
+    countBySubject.set(sess.subjectId, (countBySubject.get(sess.subjectId) || 0) + 1);
+    if (sess.isPlannedAbsent) {
+      alreadyPlannedBySubject.set(sess.subjectId, true);
+    }
+  }
+
+  const subjectImpacts: DaySubjectImpact[] = [];
+
+  for (const [subjectId, sessionsOnDay] of countBySubject.entries()) {
+    const fc = forecastMap.get(subjectId);
+    if (!fc) continue;
+
+    const alreadyCountedInPlan = alreadyPlannedBySubject.get(subjectId) ? sessionsOnDay : 0;
+    const additionalMissed = Math.max(0, sessionsOnDay - alreadyCountedInPlan);
+
+    const immediateConducted = fc.conducted + sessionsOnDay;
+    const immediateIfMissedPct =
+      calculatePercentage(fc.attended, immediateConducted) ?? 0;
+
+    // Semester-end impact if student misses targetDate and attends remaining non-planned classes
+    const projectedIfAttendedAtEnd =
+      fc.projectedAttended + (alreadyCountedInPlan > 0 ? alreadyCountedInPlan : 0);
+    const projectedIfAttendedPct =
+      fc.projectedConducted > 0
+        ? (projectedIfAttendedAtEnd / fc.projectedConducted) * 100
+        : fc.currentPercentage ?? 0;
+
+    const projectedIfAbsentAtEnd = Math.max(0, fc.projectedAttended - additionalMissed);
+    const projectedIfAbsentPct =
+      fc.projectedConducted > 0
+        ? (projectedIfAbsentAtEnd / fc.projectedConducted) * 100
+        : immediateIfMissedPct;
+
+    const keepsAboveRequiredImmediate =
+      immediateIfMissedPct + EPSILON >= fc.requiredPercentage;
+    const keepsAboveRequiredSemester =
+      projectedIfAbsentPct + EPSILON >= fc.requiredPercentage;
+
+    const riskStatus = classifyRiskStatus(
+      Math.min(immediateIfMissedPct, projectedIfAbsentPct),
+      fc.requiredPercentage
+    );
+
+    const recoveryClassesIfMissed = computeClassesNeededToRecover(
+      fc.attended,
+      immediateConducted,
+      fc.requiredPercentage
+    );
+
+    subjectImpacts.push({
+      subjectId,
+      subjectName: fc.subject.name,
+      subjectCode: fc.subject.code,
+      subjectColor: fc.subject.color,
+      sessionsOnDay,
+      requiredPercentage: fc.requiredPercentage,
+      currentConducted: fc.conducted,
+      currentAttended: fc.attended,
+      currentPercentage: fc.currentPercentage,
+      immediateIfMissedPct,
+      projectedIfAttendedPct,
+      projectedIfAbsentPct,
+      keepsAboveRequiredImmediate,
+      keepsAboveRequiredSemester,
+      riskStatus,
+      alreadyPlannedAbsent: Boolean(alreadyPlannedBySubject.get(subjectId)),
+      recoveryClassesIfMissed,
+    });
+  }
+
+  return {
+    date: targetDate,
+    isHoliday: dayCtx.isHolidayOrExcluded,
+    holidayTitle: dayCtx.blockingEvents[0]?.title || null,
+    isWorkingDay: dayCtx.isWorkingDay,
+    scheduledClasses,
+    subjectImpacts,
+    allSafeImmediate: subjectImpacts.every((s) => s.keepsAboveRequiredImmediate),
+    allSafeSemester: subjectImpacts.every((s) => s.keepsAboveRequiredSemester),
+    hasAnyAtRisk: subjectImpacts.some(
+      (s) => !s.keepsAboveRequiredImmediate || !s.keepsAboveRequiredSemester
+    ),
+    hasFullDayPlannedAbsence: Boolean(fullDayPlan),
+    fullDayPlannedAbsenceId: fullDayPlan ? fullDayPlan.id : null,
+  };
+}
+
+export interface FreeDayCandidate {
+  date: string;
+  dayName: string;
+  reason: 'holiday' | 'non_working_day' | 'attendance_safe_day' | 'caution_day';
+  scheduledClassCount: number;
+  safeToSkipAll: boolean;
+  subjectNames: string[];
+  existingProductivityCount: number;
+}
+
+export function findProductivityDays(
+  input: EngineInput,
+  productivityEvents: ProductivityEvent[],
+  horizonDays: number = 21
+): FreeDayCandidate[] {
+  const start = input.referenceDate;
+  const maxEnd = addDays(start, horizonDays);
+  const end =
+    input.semesterEndDate && input.semesterEndDate < maxEnd
+      ? input.semesterEndDate
+      : maxEnd;
+  const dates = eachDateInRange(start, end);
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  return dates.map((d) => {
+    const sim = simulateDayAbsence(d, input);
+    const prodCount = productivityEvents.filter((p) => p.date === d).length;
+    const dow = getDayOfWeek(d);
+
+    let reason: FreeDayCandidate['reason'] = 'caution_day';
+    if (sim.isHoliday) {
+      reason = 'holiday';
+    } else if (!sim.isWorkingDay || sim.scheduledClasses.length === 0) {
+      reason = 'non_working_day';
+    } else if (sim.allSafeImmediate && sim.allSafeSemester) {
+      reason = 'attendance_safe_day';
+    }
+
+    return {
+      date: d,
+      dayName: dayNames[dow],
+      reason,
+      scheduledClassCount: sim.scheduledClasses.filter((c) => c.status !== 'cancelled').length,
+      safeToSkipAll: sim.allSafeImmediate && sim.allSafeSemester,
+      subjectNames: Array.from(new Set(sim.scheduledClasses.map((c) => c.subjectName))),
+      existingProductivityCount: prodCount,
+    };
+  });
+}
+
+export function generateNotifications(
+  input: EngineInput,
+  forecasts: SubjectForecast[],
+  prefs: NotificationPreferences,
+  now: Date = new Date()
+): GeneratedNotification[] {
+  const alerts: GeneratedNotification[] = [];
+  const today = input.referenceDate;
+  const tomorrow = addDays(today, 1);
+
+  if (prefs.thresholdAlerts) {
+    for (const f of forecasts) {
+      if (f.status === 'critical' && f.currentPercentage !== null) {
+        const neededText =
+          f.classesNeededToRecover !== null
+            ? `Attend the next ${f.classesNeededToRecover} consecutive ${
+                f.classesNeededToRecover === 1 ? 'class' : 'classes'
+              } to reach ${f.requiredPercentage}%.`
+            : `100% attendance is required and cannot be recovered mathematically.`;
+        alerts.push({
+          id: `crit-${f.subject.id}`,
+          type: 'threshold_critical',
+          severity: 'critical',
+          title: `${f.subject.name} below ${f.requiredPercentage}%`,
+          message: `Warning: Your ${f.subject.name} attendance is currently ${f.currentPercentage.toFixed(
+            2
+          )}%. ${neededText}`,
+          subjectId: f.subject.id,
+        });
+      } else if (f.status === 'warning' && f.currentPercentage !== null) {
+        alerts.push({
+          id: `warn-${f.subject.id}`,
+          type: 'threshold_warning',
+          severity: 'warning',
+          title: `${f.subject.name} approaching threshold`,
+          message: `${f.subject.name} is at ${f.currentPercentage.toFixed(
+            2
+          )}% (${f.safeConsecutiveSkipsNow} consecutive safe skip${
+            f.safeConsecutiveSkipsNow === 1 ? '' : 's'
+          } remaining right now).`,
+          subjectId: f.subject.id,
+        });
+      }
+    }
+  }
+
+  if (prefs.plannedAbsenceWarnings) {
+    const activeFuturePlans = input.plannedAbsences.filter(
+      (pa) => pa.status === 'active' && pa.date >= today
+    );
+    const uniqueDates = Array.from(new Set(activeFuturePlans.map((p) => p.date))).slice(0, 5);
+    for (const d of uniqueDates) {
+      const sim = simulateDayAbsence(d, input);
+      const atRiskNames = sim.subjectImpacts
+        .filter((s) => !s.keepsAboveRequiredImmediate || !s.keepsAboveRequiredSemester)
+        .map((s) => s.subjectName);
+      if (atRiskNames.length > 0) {
+        alerts.push({
+          id: `plan-warn-${d}`,
+          type: 'planned_absence_warning',
+          severity: 'warning',
+          title: `Planned absence risk on ${d}`,
+          message: `You have ${sim.scheduledClasses.length} scheduled class${
+            sim.scheduledClasses.length === 1 ? '' : 'es'
+          } on ${d}. Your planned absence may affect ${atRiskNames.join(', ')} attendance.`,
+          date: d,
+        });
+      }
+    }
+  }
+
+  if (prefs.holidayAlerts) {
+    const nextWeek = addDays(today, 7);
+    const holidays = input.academicEvents.filter(
+      (ev) =>
+        ['public_holiday', 'college_holiday', 'semester_holiday', 'vacation'].includes(
+          ev.eventType
+        ) &&
+        ev.startDate >= today &&
+        ev.startDate <= nextWeek
+    );
+    for (const h of holidays) {
+      alerts.push({
+        id: `hol-${h.id}`,
+        type: 'holiday_alert',
+        severity: 'info',
+        title: `Upcoming holiday: ${h.title}`,
+        message: `${h.title} (${h.startDate}${
+          h.endDate !== h.startDate ? ` to ${h.endDate}` : ''
+        }) is excluded from conducted class projections.`,
+        date: h.startDate,
+      });
+    }
+  }
+
+  if (prefs.examReminders) {
+    const twoWeeks = addDays(today, 14);
+    const exams = input.academicEvents.filter(
+      (ev) =>
+        ['exam', 'internal_assessment'].includes(ev.eventType) &&
+        ev.startDate >= today &&
+        ev.startDate <= twoWeeks
+    );
+    for (const ex of exams) {
+      alerts.push({
+        id: `exam-${ex.id}`,
+        type: 'exam_reminder',
+        severity: 'info',
+        title: `${ex.eventType === 'exam' ? 'Exam' : 'Assessment'}: ${ex.title}`,
+        message: `Scheduled starting ${ex.startDate}. Check subject eligibility before planning any absences.`,
+        date: ex.startDate,
+      });
+    }
+  }
+
+  if (prefs.upcomingReminders) {
+    const todayClasses = getEffectiveSessionsForDate(today, input);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    for (const cls of todayClasses) {
+      if (cls.status !== 'upcoming' && cls.status !== 'planned_absence') continue;
+      const [hh, mm] = cls.startTime.split(':').map(Number);
+      const startMins = (hh || 0) * 60 + (mm || 0);
+      const diff = startMins - nowMinutes;
+      if (diff >= 0 && diff <= prefs.reminderMinutesBefore) {
+        alerts.push({
+          id: `up-${cls.key}`,
+          type: 'upcoming_class',
+          severity: 'info',
+          title: `${cls.subjectName} starts in ${diff} min`,
+          message: `Scheduled ${cls.startTime}–${cls.endTime}${cls.room ? ` in ${cls.room}` : ''}.`,
+          date: today,
+          subjectId: cls.subjectId,
+        });
+      }
+    }
+
+    const tmrwClasses = getEffectiveSessionsForDate(tomorrow, input);
+    if (tmrwClasses.length > 0 && prefs.plannedAbsenceWarnings) {
+      const tmrwPlan = input.plannedAbsences.some(
+        (p) => p.status === 'active' && p.date === tomorrow
+      );
+      if (tmrwPlan) {
+        const sim = simulateDayAbsence(tomorrow, input);
+        const affected = sim.subjectImpacts
+          .filter((s) => !s.keepsAboveRequiredImmediate)
+          .map((s) => s.subjectName);
+        if (affected.length > 0) {
+          alerts.push({
+            id: `tmrw-plan-${tomorrow}`,
+            type: 'planned_absence_warning',
+            severity: 'warning',
+            title: `Tomorrow's planned absence impact`,
+            message: `Tomorrow you have ${tmrwClasses.length} scheduled classes. Your planned absence may affect ${affected.join(
+              ' and '
+            )} attendance.`,
+            date: tomorrow,
+          });
+        }
+      }
+    }
+  }
+
+  if (prefs.attendanceConfirmation) {
+    const todayClasses = getEffectiveSessionsForDate(today, input);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const unconfirmedPastToday = todayClasses.filter((cls) => {
+      if (cls.status !== 'upcoming') return false;
+      const [hh, mm] = cls.endTime.split(':').map(Number);
+      const endMins = (hh || 0) * 60 + (mm || 0);
+      return nowMinutes > endMins;
+    });
+    if (unconfirmedPastToday.length > 0) {
+      alerts.push({
+        id: `confirm-today-${today}`,
+        type: 'attendance_confirmation',
+        severity: 'info',
+        title: `Confirm today's attendance (${unconfirmedPastToday.length})`,
+        message: `You have ${unconfirmedPastToday.length} completed class${
+          unconfirmedPastToday.length === 1 ? '' : 'es'
+        } today awaiting attendance confirmation.`,
+        date: today,
+      });
+    }
+  }
+
+  return alerts;
+}

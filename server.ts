@@ -1,0 +1,37 @@
+import express from 'express';
+import path from 'path';
+import dotenv from 'dotenv';
+import { createServer as createViteServer } from 'vite';
+import { apiRouter } from './src/routes/api.ts';
+
+dotenv.config();
+
+const PORT = 3000;
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  app.use(express.json({ limit: '16mb' }));
+  app.use('/api', apiRouter);
+
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*all', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`AttendWise server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

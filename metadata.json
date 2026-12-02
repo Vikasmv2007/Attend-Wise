@@ -1,0 +1,6 @@
+{
+  "name": "AttendWise",
+  "description": "Smart attendance tracking, absence forecasting, and personal productivity planner for college students.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
