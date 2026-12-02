@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Loader2, Plus, Trash2, Upload } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest, fileToBase64 } from '../lib/apiClient.ts';
+import { apiRequest, prepareUploadPayload } from '../lib/apiClient.ts';
 import { AcademicEventType } from '../types/attendwise.ts';
 
 export interface DraftCalendarRow {
@@ -41,6 +41,14 @@ export function CalendarImporter({ rows, onChange }: Props) {
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pastedText, setPastedText] = useState('');
   const [lastFile, setLastFile] = useState<File | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const cancelExtraction = () => {
+    abortControllerRef.current?.abort('cancelled');
+    abortControllerRef.current = null;
+    setExtracting(false);
+    setError('Extraction cancelled. You can retry, paste calendar text, or add events manually.');
+  };
 
   const applyExtracted = (entries: Array<Omit<DraftCalendarRow, 'id'>>, sourceLabel: string) => {
     const newRows: DraftCalendarRow[] = entries.map((ev, i) => ({
@@ -67,41 +75,43 @@ export function CalendarImporter({ rows, onChange }: Props) {
   };
 
   const processFile = async (file: File) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 35000);
+
     setLastFile(file);
     setError(null);
     setNotice(null);
     setExtracting(true);
 
     try {
-      const base64Data = await fileToBase64(file);
-      const lower = file.name.toLowerCase();
-      const mimeType =
-        file.type ||
-        (lower.endsWith('.csv')
-          ? 'text/csv'
-          : lower.endsWith('.xlsx')
-          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          : lower.endsWith('.pdf')
-          ? 'application/pdf'
-          : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-          ? 'image/jpeg'
-          : lower.endsWith('.webp')
-          ? 'image/webp'
-          : 'image/png');
-
+      const payload = await prepareUploadPayload(file);
       const res = await apiRequest<{ entries: Array<Omit<DraftCalendarRow, 'id'>> }>(
         '/api/parse-calendar',
         getToken,
         {
           method: 'POST',
-          body: JSON.stringify({ data: base64Data, mimeType, filename: file.name }),
+          signal: controller.signal,
+          body: JSON.stringify(payload),
         }
       );
 
       applyExtracted(res.entries || [], `"${file.name}"`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to extract calendar events.');
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === 'cancelled') return;
+        setError(
+          'Extraction timed out because the OCR service took too long. Click Retry Upload, paste calendar text, or add events manually.'
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to extract calendar events.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setExtracting(false);
     }
   };
@@ -115,6 +125,11 @@ export function CalendarImporter({ rows, onChange }: Props) {
 
   const handleParseText = async () => {
     if (!pastedText.trim()) return;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 35000);
+
     setError(null);
     setNotice(null);
     setExtracting(true);
@@ -124,6 +139,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
         getToken,
         {
           method: 'POST',
+          signal: controller.signal,
           body: JSON.stringify({ textContent: pastedText.trim() }),
         }
       );
@@ -133,8 +149,17 @@ export function CalendarImporter({ rows, onChange }: Props) {
         setShowPasteBox(false);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to extract calendar events.');
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === 'cancelled') return;
+        setError('Extraction timed out. Please try again or add events manually.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to extract calendar events.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setExtracting(false);
     }
   };
@@ -205,6 +230,16 @@ export function CalendarImporter({ rows, onChange }: Props) {
                 onChange={handleUpload}
               />
             </label>
+            {extracting && (
+              <button
+                type="button"
+                onClick={cancelExtraction}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel
+              </button>
+            )}
             <button
               type="button"
               onClick={addManualEvent}

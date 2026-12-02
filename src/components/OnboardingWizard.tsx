@@ -3,8 +3,19 @@ import { ArrowLeft, ArrowRight, Check, Loader2, Plus, Trash2 } from 'lucide-reac
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
 import { getLocalTodayISO, addDays } from '../lib/attendanceEngine.ts';
-import { UserProfile } from '../types/attendwise.ts';
-import { TimetableImporter, DraftTimetableRow } from './TimetableImporter.tsx';
+import {
+  AcademicEvent,
+  AcademicEventType,
+  Subject,
+  TimetableSlot,
+  UserProfile,
+} from '../types/attendwise.ts';
+import {
+  ExtractedSubjectLegend,
+  ExtractedTimetableMetadata,
+  TimetableImporter,
+  DraftTimetableRow,
+} from './TimetableImporter.tsx';
 import { CalendarImporter, DraftCalendarRow } from './CalendarImporter.tsx';
 
 interface DraftSubject {
@@ -41,10 +52,21 @@ const WEEKDAYS = [
 
 interface Props {
   initialProfile: UserProfile;
+  initialSubjects?: Subject[];
+  initialTimetableSlots?: TimetableSlot[];
+  initialAcademicEvents?: AcademicEvent[];
+  onCancel?: () => void;
   onComplete: () => Promise<void>;
 }
 
-export function OnboardingWizard({ initialProfile, onComplete }: Props) {
+export function OnboardingWizard({
+  initialProfile,
+  initialSubjects = [],
+  initialTimetableSlots = [],
+  initialAcademicEvents = [],
+  onCancel,
+  onComplete,
+}: Props) {
   const { getToken } = useAuth();
   const today = getLocalTodayISO();
   const [step, setStep] = useState<number>(1);
@@ -69,20 +91,63 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
     initialProfile.semesterEndDate || addDays(today, 90)
   );
 
-  const [subjects, setSubjects] = useState<DraftSubject[]>([
-    {
-      id: 'sub-1',
-      name: '',
-      code: '',
-      instructor: '',
-      color: SUBJECT_PALETTE[0],
-      minAttendance: '',
-      conductedOffset: 0,
-      attendedOffset: 0,
-    },
-  ]);
-  const [timetableRows, setTimetableRows] = useState<DraftTimetableRow[]>([]);
-  const [calendarRows, setCalendarRows] = useState<DraftCalendarRow[]>([]);
+  const [subjects, setSubjects] = useState<DraftSubject[]>(() =>
+    initialSubjects.length > 0
+      ? initialSubjects.map((s) => ({
+          id: `sub-${s.id}`,
+          name: s.name,
+          code: s.code,
+          instructor: s.instructor,
+          color: s.color || SUBJECT_PALETTE[0],
+          minAttendance: s.minAttendance !== null ? String(s.minAttendance) : '',
+          conductedOffset: s.conductedOffset || 0,
+          attendedOffset: s.attendedOffset || 0,
+        }))
+      : [
+          {
+            id: 'sub-1',
+            name: '',
+            code: '',
+            instructor: '',
+            color: SUBJECT_PALETTE[0],
+            minAttendance: '',
+            conductedOffset: 0,
+            attendedOffset: 0,
+          },
+        ]
+  );
+
+  const [timetableRows, setTimetableRows] = useState<DraftTimetableRow[]>(() => {
+    const subjById = new Map(initialSubjects.map((s) => [s.id, s]));
+    return initialTimetableSlots.map((sl) => {
+      const subj = subjById.get(sl.subjectId);
+      return {
+        id: `slot-${sl.id}`,
+        subjectName: subj?.name || '',
+        subjectCode: subj?.code || '',
+        instructor: subj?.instructor || '',
+        dayOfWeek: sl.dayOfWeek,
+        startTime: sl.startTime,
+        endTime: sl.endTime,
+        room: sl.room || '',
+        sessionType:
+          sl.sessionType === 'lab' || sl.sessionType === 'tutorial' ? sl.sessionType : 'lecture',
+      };
+    });
+  });
+
+  const [calendarRows, setCalendarRows] = useState<DraftCalendarRow[]>(() =>
+    initialAcademicEvents.map((ev) => ({
+      id: `ev-${ev.id}`,
+      title: ev.title,
+      eventType: ev.eventType as AcademicEventType,
+      startDate: ev.startDate,
+      endDate: ev.endDate,
+      affectsAttendance: ev.affectsAttendance,
+      substituteDayOfWeek: ev.substituteDayOfWeek,
+      description: ev.description || '',
+    }))
+  );
 
   const toggleWorkingDay = (day: number) => {
     setWorkingDays((prev) =>
@@ -114,6 +179,79 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
     setSubjects((prev) => prev.filter((s) => s.id !== id));
   };
 
+  const handleDocumentExtracted = (details: {
+    entries: Array<Omit<DraftTimetableRow, 'id'>>;
+    subjects: ExtractedSubjectLegend[];
+    metadata: ExtractedTimetableMetadata;
+  }) => {
+    const { entries, subjects: extractedSubjs, metadata } = details;
+
+    // 1. Fill any empty academic profile metadata from document header
+    if (metadata.collegeName && !collegeName.trim()) setCollegeName(metadata.collegeName);
+    if (metadata.department && !department.trim()) setDepartment(metadata.department);
+    if (metadata.semester && !semester.trim()) setSemester(metadata.semester);
+    if (metadata.section && !section.trim()) setSection(metadata.section);
+
+    // 2. Ensure every day appearing on the uploaded timetable is enabled in workingDays (e.g. Saturday)
+    const detectedDays = entries.map((e) => e.dayOfWeek).filter((d) => d >= 0 && d <= 6);
+    if (detectedDays.length > 0) {
+      setWorkingDays((prev) => Array.from(new Set([...prev, ...detectedDays])).sort());
+    }
+
+    // 3. Merge all extracted legend + timetable subjects into Step 2 subjects list
+    const incoming: Array<{ name: string; code: string; instructor: string }> = [];
+    const seen = new Set<string>();
+    extractedSubjs.forEach((s) => {
+      const k = s.name.trim().toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        incoming.push({ name: s.name.trim(), code: s.code.trim(), instructor: s.instructor.trim() });
+      }
+    });
+    entries.forEach((e) => {
+      const k = e.subjectName.trim().toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        incoming.push({
+          name: e.subjectName.trim(),
+          code: e.subjectCode.trim(),
+          instructor: e.instructor.trim(),
+        });
+      }
+    });
+
+    if (incoming.length > 0) {
+      setSubjects((prev) => {
+        const nonEmpty = prev.filter((s) => s.name.trim().length > 0).map((s) => ({ ...s }));
+        const byName = new Map(nonEmpty.map((s) => [s.name.trim().toLowerCase(), s]));
+        const nextList = [...nonEmpty];
+
+        incoming.forEach((inc) => {
+          const existing = byName.get(inc.name.toLowerCase());
+          if (existing) {
+            if (!existing.code && inc.code) existing.code = inc.code;
+            if (!existing.instructor && inc.instructor) existing.instructor = inc.instructor;
+          } else {
+            const draft: DraftSubject = {
+              id: `auto-sub-${Date.now()}-${nextList.length}`,
+              name: inc.name,
+              code: inc.code,
+              instructor: inc.instructor,
+              color: SUBJECT_PALETTE[nextList.length % SUBJECT_PALETTE.length],
+              minAttendance: '',
+              conductedOffset: 0,
+              attendedOffset: 0,
+            };
+            nextList.push(draft);
+            byName.set(inc.name.toLowerCase(), draft);
+          }
+        });
+
+        return nextList;
+      });
+    }
+  };
+
   // Merge any subject names detected by OCR timetable that aren't yet in subjects list
   const mergedSubjectNames = useMemo(() => {
     const names = new Set<string>();
@@ -140,28 +278,43 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
     }
 
     // Build final subject list combining explicit subjects + any newly extracted timetable subjects
-    const explicitSubjects = subjects.filter((s) => s.name.trim().length > 0);
-    const knownNames = new Set(explicitSubjects.map((s) => s.name.trim().toLowerCase()));
+    const explicitSubjects = subjects
+      .filter((s) => s.name.trim().length > 0)
+      .map((s) => ({ ...s }));
+    const byName = new Map(explicitSubjects.map((s) => [s.name.trim().toLowerCase(), s]));
     const extraFromTimetable: DraftSubject[] = [];
 
     timetableRows.forEach((row, idx) => {
       const trimmed = row.subjectName.trim();
-      if (trimmed && !knownNames.has(trimmed.toLowerCase())) {
-        knownNames.add(trimmed.toLowerCase());
-        extraFromTimetable.push({
+      if (!trimmed) return;
+      const existing = byName.get(trimmed.toLowerCase());
+      if (existing) {
+        if (!existing.code && row.subjectCode) existing.code = row.subjectCode;
+        if (!existing.instructor && row.instructor) existing.instructor = row.instructor;
+      } else {
+        const created: DraftSubject = {
           id: `auto-${idx}`,
           name: trimmed,
           code: row.subjectCode || '',
           instructor: row.instructor || '',
-          color: SUBJECT_PALETTE[(explicitSubjects.length + extraFromTimetable.length) % SUBJECT_PALETTE.length],
+          color:
+            SUBJECT_PALETTE[(explicitSubjects.length + extraFromTimetable.length) % SUBJECT_PALETTE.length],
           minAttendance: '',
           conductedOffset: 0,
           attendedOffset: 0,
-        });
+        };
+        extraFromTimetable.push(created);
+        byName.set(trimmed.toLowerCase(), created);
       }
     });
 
     const finalSubjects = [...explicitSubjects, ...extraFromTimetable];
+    const effectiveWorkingDays = Array.from(
+      new Set([
+        ...workingDays,
+        ...timetableRows.filter((r) => r.subjectName.trim().length > 0).map((r) => r.dayOfWeek),
+      ])
+    ).sort();
 
     setSaving(true);
     try {
@@ -175,7 +328,7 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
             semester: semester.trim(),
             section: section.trim(),
             defaultMinAttendance,
-            workingDays,
+            workingDays: effectiveWorkingDays,
             semesterStartDate,
             semesterEndDate,
           },
@@ -235,8 +388,19 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
               Set up your profile, subjects, weekly timetable, and college calendar for accurate forecasting.
             </p>
           </div>
-          <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
-            Step {step} of 4
+          <div className="flex items-center gap-3">
+            {onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+              >
+                Back to App
+              </button>
+            )}
+            <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
+              Step {step} of 4
+            </div>
           </div>
         </div>
 
@@ -434,14 +598,14 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
               </div>
 
               <div className="space-y-3">
-                {subjects.map((sub, idx) => (
+                {subjects.map((sub) => (
                   <div
                     key={sub.id}
                     className="p-4 border border-slate-200 rounded-lg bg-slate-50/40 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
                   >
                     <div className="sm:col-span-3">
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Subject Name {idx === 0 ? '' : ''}
+                        Subject Name
                       </label>
                       <input
                         type="text"
@@ -459,13 +623,25 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
                         type="text"
                         value={sub.code}
                         onChange={(e) => updateSubject(sub.id, { code: e.target.value })}
-                        placeholder="CS301"
+                        placeholder="BCS302"
                         className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
                       />
                     </div>
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Conducted So Far
+                        Faculty
+                      </label>
+                      <input
+                        type="text"
+                        value={sub.instructor}
+                        onChange={(e) => updateSubject(sub.id, { instructor: e.target.value })}
+                        placeholder="Instructor"
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-1">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Conducted
                       </label>
                       <input
                         type="number"
@@ -474,12 +650,12 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
                         onChange={(e) =>
                           updateSubject(sub.id, { conductedOffset: Number(e.target.value) })
                         }
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
                       />
                     </div>
-                    <div className="sm:col-span-2">
+                    <div className="sm:col-span-1">
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Attended So Far
+                        Attended
                       </label>
                       <input
                         type="number"
@@ -489,7 +665,7 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
                         onChange={(e) =>
                           updateSubject(sub.id, { attendedOffset: Number(e.target.value) })
                         }
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
                       />
                     </div>
                     <div className="sm:col-span-2">
@@ -541,6 +717,7 @@ export function OnboardingWizard({ initialProfile, onComplete }: Props) {
                 rows={timetableRows}
                 onChange={setTimetableRows}
                 availableSubjectNames={mergedSubjectNames}
+                onDocumentExtracted={handleDocumentExtracted}
               />
             </div>
           )}

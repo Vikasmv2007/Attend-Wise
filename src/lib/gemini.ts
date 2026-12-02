@@ -66,8 +66,17 @@ function parseUpstreamError(err: unknown): { code: number; message: string; tran
   const lower = message.toLowerCase();
   const is503 = code === 503 || lower.includes('unavailable') || lower.includes('high demand');
   const is429 = code === 429 || lower.includes('resource_exhausted') || lower.includes('rate');
-  const is500 = code === 500 || code === 502 || code === 504;
+  const is504 = code === 504 || lower.includes('timed out') || lower.includes('timeout');
+  const is500 = code === 500 || code === 502;
 
+  if (is504) {
+    return {
+      code: 504,
+      message:
+        'Document extraction timed out while waiting for the OCR service. Please try again with a cropped image or paste the timetable text.',
+      transient: true,
+    };
+  }
   if (is503) {
     return {
       code: 503,
@@ -106,6 +115,54 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new GeminiServiceError('OCR request timed out', 504));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+export function extractJsonObjectOrArray(rawText: string): unknown {
+  if (!rawText || !rawText.trim()) return [];
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Try extracting outermost JSON object or array
+  }
+
+  const firstObj = cleaned.indexOf('{');
+  const firstArr = cleaned.indexOf('[');
+  if (firstObj >= 0 && (firstArr < 0 || firstObj < firstArr)) {
+    const lastObj = cleaned.lastIndexOf('}');
+    if (lastObj > firstObj) {
+      try {
+        return JSON.parse(cleaned.slice(firstObj, lastObj + 1));
+      } catch {
+        // Fall through to object recovery
+      }
+    }
+  }
+
+  return extractJsonArrayFromResponse(cleaned);
+}
+
 export function extractJsonArrayFromResponse(rawText: string): unknown[] {
   if (!rawText || !rawText.trim()) return [];
   const cleaned = rawText
@@ -117,7 +174,9 @@ export function extractJsonArrayFromResponse(rawText: string): unknown[] {
   const tryUnwrap = (val: unknown): unknown[] | null => {
     if (Array.isArray(val)) return val;
     if (val && typeof val === 'object') {
-      for (const v of Object.values(val as Record<string, unknown>)) {
+      const obj = val as Record<string, unknown>;
+      if (Array.isArray(obj.entries)) return obj.entries;
+      for (const v of Object.values(obj)) {
         if (Array.isArray(v)) return v;
       }
     }
@@ -190,28 +249,36 @@ export function extractJsonArrayFromResponse(rawText: string): unknown[] {
   return recovered;
 }
 
-async function generateAndExtract<T>(params: {
+async function generateStructuredResult<T>(params: {
   contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
   systemInstruction: string;
   responseSchema: Record<string, unknown>;
-  normalizeItems: (rawItems: unknown[]) => T[];
-}): Promise<T[]> {
+  normalizeResult: (rawParsed: unknown, rawText: string) => T | null;
+}): Promise<T | null> {
   const ai = getGeminiClient();
-  const attempts: Array<{ model: string; useSchema: boolean; delayMs: number }> = [
-    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 0 },
-    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 1200 },
-    { model: 'gemini-3.1-flash-lite', useSchema: true, delayMs: 1800 },
-    { model: 'gemini-3.1-flash-lite', useSchema: false, delayMs: 2500 },
-    { model: 'gemini-4-hydrogen', useSchema: false, delayMs: 3200 },
+  const attempts: Array<{ model: string; useSchema: boolean; delayMs: number; timeoutMs: number }> = [
+    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 0, timeoutMs: 16000 },
+    { model: 'gemini-3.1-flash-lite', useSchema: true, delayMs: 0, timeoutMs: 12000 },
+    { model: 'gemini-3.1-flash-lite', useSchema: false, delayMs: 200, timeoutMs: 9000 },
   ];
 
+  const startedAt = Date.now();
+  const maxWallMs = 30000;
   let lastParsedError: { code: number; message: string; transient: boolean } | null = null;
 
   for (const step of attempts) {
+    const elapsed = Date.now() - startedAt;
+    const remainingBudget = maxWallMs - elapsed;
+    if (remainingBudget < 2500) break;
+
     if (step.delayMs > 0) {
-      const jitter = Math.floor(Math.random() * 350);
-      await sleep(step.delayMs + jitter);
+      await sleep(Math.min(step.delayMs, remainingBudget - 2000));
     }
+
+    const attemptTimeout = Math.min(
+      step.timeoutMs,
+      Math.max(3000, maxWallMs - (Date.now() - startedAt))
+    );
 
     try {
       const config: Record<string, unknown> = {
@@ -225,17 +292,20 @@ async function generateAndExtract<T>(params: {
         config.responseSchema = params.responseSchema;
       }
 
-      const res: GenerateContentResponse = await ai.models.generateContent({
-        model: step.model,
-        contents: params.contents,
-        config: config as Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
-      });
+      const res: GenerateContentResponse = await withTimeout(
+        ai.models.generateContent({
+          model: step.model,
+          contents: params.contents,
+          config: config as Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
+        }),
+        attemptTimeout
+      );
 
       const rawText = (res.text ?? '').trim();
-      const rawItems = extractJsonArrayFromResponse(rawText);
-      const normalized = params.normalizeItems(rawItems);
+      const rawParsed = extractJsonObjectOrArray(rawText);
+      const normalized = params.normalizeResult(rawParsed, rawText);
 
-      if (normalized.length > 0) {
+      if (normalized !== null) {
         return normalized;
       }
     } catch (err) {
@@ -249,7 +319,7 @@ async function generateAndExtract<T>(params: {
   if (lastParsedError) {
     throw new GeminiServiceError(lastParsedError.message, lastParsedError.code);
   }
-  return [];
+  return null;
 }
 
 export interface ParsedTimetableEntry {
@@ -261,6 +331,26 @@ export interface ParsedTimetableEntry {
   endTime: string; // HH:MM
   room: string;
   sessionType: 'lecture' | 'lab' | 'tutorial';
+}
+
+export interface ParsedSubjectLegend {
+  name: string;
+  code: string;
+  shortName: string;
+  instructor: string;
+}
+
+export interface ParsedTimetableMetadata {
+  collegeName: string;
+  department: string;
+  semester: string;
+  section: string;
+}
+
+export interface ParsedTimetableDocumentResult {
+  entries: ParsedTimetableEntry[];
+  subjects: ParsedSubjectLegend[];
+  metadata: ParsedTimetableMetadata;
 }
 
 export interface ParsedCalendarEntry {
@@ -379,12 +469,153 @@ function parseDayOfWeekValue(val: unknown): number {
   return 1;
 }
 
+function normalizeTimetableResults(
+  rawParsed: unknown,
+  rawText: string
+): ParsedTimetableDocumentResult | null {
+  const rootObj =
+    rawParsed && typeof rawParsed === 'object' && !Array.isArray(rawParsed)
+      ? (rawParsed as Record<string, unknown>)
+      : null;
+
+  const metaRaw =
+    rootObj?.metadata && typeof rootObj.metadata === 'object'
+      ? (rootObj.metadata as Record<string, unknown>)
+      : {};
+
+  const metadata: ParsedTimetableMetadata = {
+    collegeName: String(metaRaw.collegeName || '').trim(),
+    department: String(metaRaw.department || '').trim(),
+    semester: String(metaRaw.semester || '').trim(),
+    section: String(metaRaw.section || '').trim(),
+  };
+
+  const rawSubjects = Array.isArray(rootObj?.subjects) ? rootObj.subjects : [];
+  const subjects: ParsedSubjectLegend[] = rawSubjects
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    .map((s) => ({
+      name: String(s.name || s.subjectName || '').trim(),
+      code: String(s.code || s.subjectCode || '').trim(),
+      shortName: String(s.shortName || s.initials || s.alias || '').trim(),
+      instructor: String(s.instructor || s.faculty || '').trim(),
+    }))
+    .filter((s) => s.name.length > 0);
+
+  // Build quick lookup from legend (by lowercase name, shortName, or code)
+  const legendLookup = new Map<string, ParsedSubjectLegend>();
+  for (const leg of subjects) {
+    legendLookup.set(leg.name.toLowerCase(), leg);
+    if (leg.shortName) {
+      const sn = leg.shortName.toLowerCase();
+      legendLookup.set(sn, leg);
+      if (sn === 'ds') legendLookup.set('dsa', leg);
+      if (sn === 'dsa') legendLookup.set('ds', leg);
+    }
+    if (leg.code) {
+      legendLookup.set(leg.code.toLowerCase(), leg);
+    }
+  }
+
+  let rawEntries: unknown[] = [];
+  if (Array.isArray(rootObj?.entries)) {
+    rawEntries = rootObj.entries;
+  } else if (Array.isArray(rawParsed)) {
+    rawEntries = rawParsed;
+  } else {
+    rawEntries = extractJsonArrayFromResponse(rawText).filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const rec = item as Record<string, unknown>;
+      return 'startTime' in rec || 'dayOfWeek' in rec || 'day' in rec;
+    });
+  }
+
+  const entries: ParsedTimetableEntry[] = rawEntries
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      let name = String(item.subjectName || item.subject || item.course || '').trim();
+      if (!name) return null;
+      const lowerName = name.toLowerCase();
+      if (
+        lowerName === 'lunch' ||
+        lowerName === 'lunch break' ||
+        lowerName === 'tea break' ||
+        lowerName === 'short break' ||
+        lowerName === 'break' ||
+        lowerName === 'recess'
+      ) {
+        return null;
+      }
+
+      const rawCode = String(item.subjectCode || item.code || '').trim();
+      const matchedLegend =
+        legendLookup.get(lowerName) ||
+        (rawCode ? legendLookup.get(rawCode.toLowerCase()) : undefined);
+
+      if (matchedLegend && lowerName === matchedLegend.shortName.toLowerCase()) {
+        name = matchedLegend.name;
+      }
+
+      const sessRaw = String(item.sessionType || '').toLowerCase();
+      const sessionType: 'lecture' | 'lab' | 'tutorial' =
+        sessRaw === 'lab' || name.toLowerCase().includes('lab') || lowerName.includes('lab')
+          ? 'lab'
+          : sessRaw === 'tutorial'
+          ? 'tutorial'
+          : 'lecture';
+
+      return {
+        subjectName: name,
+        subjectCode: rawCode || matchedLegend?.code || '',
+        instructor: String(item.instructor || item.faculty || '').trim() || matchedLegend?.instructor || '',
+        dayOfWeek: parseDayOfWeekValue(item.dayOfWeek ?? item.day),
+        startTime: normalizeTimeString(String(item.startTime || '09:00')),
+        endTime: normalizeTimeString(String(item.endTime || '10:00')),
+        room: String(item.room || '').trim(),
+        sessionType,
+      };
+    })
+    .filter((x): x is ParsedTimetableEntry => x !== null);
+
+  if (entries.length === 0 && subjects.length === 0) {
+    return null;
+  }
+
+  // Deduplicate exact identical slots while keeping distinct batch/room entries
+  const seenKeys = new Set<string>();
+  const uniqueEntries = entries.filter((e) => {
+    const k = `${e.dayOfWeek}|${e.startTime}|${e.endTime}|${e.subjectName.toLowerCase()}|${e.room.toLowerCase()}`;
+    if (seenKeys.has(k)) return false;
+    seenKeys.add(k);
+    return true;
+  });
+
+  // Ensure every grid subject also exists in the subjects summary list
+  const seenSubjNames = new Set(subjects.map((s) => s.name.toLowerCase()));
+  for (const e of uniqueEntries) {
+    if (!seenSubjNames.has(e.subjectName.toLowerCase())) {
+      seenSubjNames.add(e.subjectName.toLowerCase());
+      subjects.push({
+        name: e.subjectName,
+        code: e.subjectCode,
+        shortName: '',
+        instructor: e.instructor,
+      });
+    }
+  }
+
+  return {
+    entries: uniqueEntries,
+    subjects,
+    metadata,
+  };
+}
+
 export async function parseTimetableDocument(params: {
   base64Data?: string;
   mimeType?: string;
   filename?: string;
   textContent?: string;
-}): Promise<ParsedTimetableEntry[]> {
+}): Promise<ParsedTimetableDocumentResult> {
   const filename = params.filename || 'timetable';
   const mimeType = normalizeMimeType(params.mimeType || '', filename);
   const isSpreadsheet =
@@ -393,15 +624,19 @@ export async function parseTimetableDocument(params: {
     mimeType === 'text/csv' ||
     /\.(xlsx|xls|csv|txt)$/i.test(filename);
 
-  const prompt = `Extract EVERY scheduled class/lab/session from this college timetable into a JSON array.
-Each object must have keys: subjectName, subjectCode, instructor, dayOfWeek (0=Sun,1=Mon,2=Tue,3=Wed,4=Thu,5=Fri,6=Sat), startTime (24h HH:MM), endTime (24h HH:MM), room, sessionType ("lecture"|"lab"|"tutorial").
-Guidelines:
-- Read ALL rows (MONDAY through SATURDAY) and ALL time columns.
-- Check the subject/faculty legend table at the bottom if present to map initials (like MAT, DS, OS, DDCO, EDC, JAVA, PYT LAB, NPTEL/MOOC) to full subjectName, subjectCode, and instructor. If no legend match exists (e.g. NPTEL / MOOC or Pre-Placement Activities), keep the cell label as subjectName.
-- If a cell spans multiple time columns (like a 2-hour lab or NPTEL/MOOC block), emit one entry with the combined startTime and endTime.
-- If a sub-row beneath a class lists a room number (e.g. A 205, A 108, SH-2, A 211), include it in room.
-- Convert 12h times like 1:25PM, 2:15PM, 4:05 PM to 24h ("13:25", "14:15", "16:05").
-- Skip TEA BREAK and LUNCH cells.`;
+  const prompt = `Extract the COMPLETE college timetable from this document into a JSON object with keys: "metadata", "subjects", and "entries".
+1. "metadata": { collegeName, department, semester, section } read from the document header if present (otherwise empty strings).
+2. "subjects": Array of EVERY subject listed in the subject/faculty legend table OR appearing on the timetable: { name, code, shortName, instructor }.
+   - Map abbreviations/initials (like MAT, DS/DSA, DDCO, OS, EDC, JAVA, PYT LAB, SCR) to full subject names, codes (e.g. BMATA301, BCS302), and faculty names from the legend.
+3. "entries": Array of EVERY scheduled class, lab, tutorial, MOOC, workshop, and pre-placement session across EVERY day row (MONDAY through SATURDAY/SUNDAY) and EVERY time column:
+   { subjectName, subjectCode, instructor, dayOfWeek (0=Sun,1=Mon,2=Tue,3=Wed,4=Thu,5=Fri,6=Sat), startTime (24h HH:MM), endTime (24h HH:MM), room, sessionType ("lecture"|"lab"|"tutorial") }.
+Strict completeness rules:
+- Do NOT skip any row (especially FRIDAY and SATURDAY rows, evening slots, or workshops).
+- If a cell spans multiple time columns (like 2-hour labs, NPTEL/MOOC, Pre-Placement Activities, or Technical Workshops), emit an entry with the full spanned startTime and endTime.
+- Read sub-rows beneath class cells for room numbers (e.g. A 205, A 108, SH-2, A 211) and bottom notes (e.g. DS Lab: 305 A block, PYT lab: 210 A Block, DDCO lab: 505 A block).
+- If a cell lists parallel batch labs (e.g. "DDCO LAB / PYT LAB"), include it cleanly (either as combined lab or split entries with batch room/instructor details).
+- Convert all 12-hour times (e.g. 1:25PM, 2:15PM, 4:05 PM) to 24-hour HH:MM ("13:25", "14:15", "16:05").
+- Only skip TEA BREAK and LUNCH cells.`;
 
   let contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
   if (params.textContent && params.textContent.trim()) {
@@ -413,7 +648,23 @@ Guidelines:
       filename
     );
     if (directEntries.length > 0) {
-      return directEntries;
+      const seen = new Map<string, ParsedSubjectLegend>();
+      for (const e of directEntries) {
+        const key = e.subjectName.toLowerCase();
+        if (!seen.has(key)) {
+          seen.set(key, {
+            name: e.subjectName,
+            code: e.subjectCode,
+            shortName: '',
+            instructor: e.instructor,
+          });
+        }
+      }
+      return {
+        entries: directEntries,
+        subjects: Array.from(seen.values()),
+        metadata: { collegeName: '', department: '', semester: '', section: '' },
+      };
     }
     const sheetText = await extractTextFromSpreadsheet(params.base64Data, mimeType, filename);
     contents = `${prompt}\n\nSpreadsheet content:\n${sheetText}`;
@@ -433,58 +684,172 @@ Guidelines:
     throw new GeminiServiceError('No timetable file or text content was provided.', 400);
   }
 
-  return generateAndExtract<ParsedTimetableEntry>({
+  const result = await generateStructuredResult<ParsedTimetableDocumentResult>({
     contents,
     systemInstruction:
-      'You are an accurate college timetable OCR parser. Return a JSON array of objects with concise string values so every class fits cleanly.',
+      'You are an exact college timetable OCR parser. Extract every single class, lab, workshop, subject legend row, faculty name, room number, and header detail without omitting any day or time slot.',
     responseSchema: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          subjectName: { type: Type.STRING },
-          subjectCode: { type: Type.STRING },
-          instructor: { type: Type.STRING },
-          dayOfWeek: { type: Type.INTEGER },
-          startTime: { type: Type.STRING },
-          endTime: { type: Type.STRING },
-          room: { type: Type.STRING },
-          sessionType: { type: Type.STRING },
+      type: Type.OBJECT,
+      properties: {
+        metadata: {
+          type: Type.OBJECT,
+          properties: {
+            collegeName: { type: Type.STRING },
+            department: { type: Type.STRING },
+            semester: { type: Type.STRING },
+            section: { type: Type.STRING },
+          },
         },
-        required: ['subjectName', 'dayOfWeek', 'startTime', 'endTime'],
+        subjects: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              code: { type: Type.STRING },
+              shortName: { type: Type.STRING },
+              instructor: { type: Type.STRING },
+            },
+            required: ['name'],
+          },
+        },
+        entries: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              subjectName: { type: Type.STRING },
+              subjectCode: { type: Type.STRING },
+              instructor: { type: Type.STRING },
+              dayOfWeek: { type: Type.INTEGER },
+              startTime: { type: Type.STRING },
+              endTime: { type: Type.STRING },
+              room: { type: Type.STRING },
+              sessionType: { type: Type.STRING },
+            },
+            required: ['subjectName', 'dayOfWeek', 'startTime', 'endTime'],
+          },
+        },
       },
+      required: ['entries'],
     },
-    normalizeItems: (rawItems) =>
-      rawItems
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-        .map((item) => {
-          const name = String(item.subjectName || item.subject || item.course || '').trim();
-          if (!name) return null;
-          const lowerName = name.toLowerCase();
-          if (lowerName === 'lunch' || lowerName === 'tea break' || lowerName === 'break') {
-            return null;
-          }
-          const sessRaw = String(item.sessionType || '').toLowerCase();
-          const sessionType: 'lecture' | 'lab' | 'tutorial' =
-            sessRaw === 'lab' || lowerName.includes('lab')
-              ? 'lab'
-              : sessRaw === 'tutorial'
-              ? 'tutorial'
-              : 'lecture';
-
-          return {
-            subjectName: name,
-            subjectCode: String(item.subjectCode || item.code || '').trim(),
-            instructor: String(item.instructor || item.faculty || '').trim(),
-            dayOfWeek: parseDayOfWeekValue(item.dayOfWeek ?? item.day),
-            startTime: normalizeTimeString(String(item.startTime || '09:00')),
-            endTime: normalizeTimeString(String(item.endTime || '10:00')),
-            room: String(item.room || '').trim(),
-            sessionType,
-          };
-        })
-        .filter((x): x is ParsedTimetableEntry => x !== null),
+    normalizeResult: normalizeTimetableResults,
   });
+
+  return (
+    result || {
+      entries: [],
+      subjects: [],
+      metadata: { collegeName: '', department: '', semester: '', section: '' },
+    }
+  );
+}
+
+const MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function toISODateParts(y: number, m: number, d: number): string | null {
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export function normalizeDateString(raw: string, fallbackYear = new Date().getFullYear()): string | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
+  const isoMatch = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (isoMatch) {
+    return toISODateParts(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  // DD-MM-YYYY or DD/MM/YYYY or DD.MM.YYYY
+  const dmyMatch = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+  if (dmyMatch) {
+    let a = Number(dmyMatch[1]);
+    let b = Number(dmyMatch[2]);
+    let y = Number(dmyMatch[3]);
+    if (y < 100) y += 2000;
+    // If second number > 12, treat as MM/DD/YYYY
+    if (b > 12 && a <= 12) {
+      [a, b] = [b, a];
+    }
+    return toISODateParts(y, b, a);
+  }
+
+  // "15 Aug 2026", "15th August, 2026", "15 Aug"
+  const dmText = s.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:,?\s*(\d{4}))?/i);
+  if (dmText) {
+    const m = MONTH_MAP[dmText[2].toLowerCase()];
+    if (m) {
+      return toISODateParts(dmText[3] ? Number(dmText[3]) : fallbackYear, m, Number(dmText[1]));
+    }
+  }
+
+  // "Aug 15, 2026", "August 15"
+  const mdText = s.match(/^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i);
+  if (mdText) {
+    const m = MONTH_MAP[mdText[1].toLowerCase()];
+    if (m) {
+      return toISODateParts(mdText[3] ? Number(mdText[3]) : fallbackYear, m, Number(mdText[2]));
+    }
+  }
+
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+function inferEventTypeFromTitle(title: string): ParsedCalendarEntry['eventType'] {
+  const lower = title.toLowerCase();
+  if (lower.includes('special working') || lower.includes('follows') || lower.includes('saturday working')) {
+    return 'special_working_day';
+  }
+  if (lower.includes('vacation') || lower.includes('winter break') || lower.includes('summer break')) {
+    return 'vacation';
+  }
+  if (lower.includes('internal') || lower.includes('cie') || lower.includes('mid-sem') || lower.includes('ia ')) {
+    return 'internal_assessment';
+  }
+  if (lower.includes('exam') || lower.includes('end sem') || lower.includes('university exam')) {
+    return 'exam';
+  }
+  if (lower.includes('semester break') || lower.includes('semester holiday')) {
+    return 'semester_holiday';
+  }
+  if (lower.includes('public') || lower.includes('republic') || lower.includes('independence') || lower.includes('gandhi')) {
+    return 'public_holiday';
+  }
+  if (lower.includes('holiday') || lower.includes('closed') || lower.includes('break')) {
+    return 'college_holiday';
+  }
+  return 'college_event';
 }
 
 export async function parseAcademicCalendarDocument(params: {
@@ -501,14 +866,27 @@ export async function parseAcademicCalendarDocument(params: {
     mimeType === 'text/csv' ||
     /\.(xlsx|xls|csv|txt)$/i.test(filename);
 
-  const prompt = `Extract all college academic calendar dates and events into a JSON array.
+  const currentYear = new Date().getFullYear();
+  const prompt = `Extract EVERY date, holiday, exam period, internal assessment, vacation, special working day, and college event from this academic calendar into a JSON array.
 Each object must have: title, eventType, startDate (YYYY-MM-DD), endDate (YYYY-MM-DD), affectsAttendance (boolean), substituteDayOfWeek (integer 0-6 or null), description.
-eventType must be one of: "public_holiday", "college_holiday", "semester_holiday", "exam", "internal_assessment", "special_working_day", "college_event", "vacation".`;
+eventType must be one of: "public_holiday", "college_holiday", "semester_holiday", "exam", "internal_assessment", "special_working_day", "college_event", "vacation".
+Rules:
+- Convert all dates to YYYY-MM-DD (if only month & day appear, use the document's academic year or ${currentYear}).
+- Set affectsAttendance = true for holidays, vacations, exams, and special working days where regular classes are cancelled or substituted; false for informational events or assessments where regular classes still run.
+- For special working days mentioning another day's timetable (e.g. "Saturday follows Monday timetable"), set substituteDayOfWeek (0=Sun..6=Sat).`;
 
   let contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
   if (params.textContent && params.textContent.trim()) {
     contents = `${prompt}\n\nCalendar text:\n${params.textContent.trim()}`;
   } else if (isSpreadsheet && params.base64Data) {
+    const directCal = await tryParseStructuredCalendarSpreadsheet(
+      params.base64Data,
+      mimeType,
+      filename
+    );
+    if (directCal.length > 0) {
+      return directCal;
+    }
     const sheetText = await extractTextFromSpreadsheet(params.base64Data, mimeType, filename);
     contents = `${prompt}\n\nSpreadsheet content:\n${sheetText}`;
   } else if (params.base64Data) {
@@ -538,10 +916,10 @@ eventType must be one of: "public_holiday", "college_holiday", "semester_holiday
     'vacation',
   ]);
 
-  return generateAndExtract<ParsedCalendarEntry>({
+  const result = await generateStructuredResult<ParsedCalendarEntry[]>({
     contents,
     systemInstruction:
-      'You are an accurate academic calendar parser. Return a JSON array of calendar event objects.',
+      'You are an accurate academic calendar parser. Return a JSON array containing every event and holiday present in the document.',
     responseSchema: {
       type: Type.ARRAY,
       items: {
@@ -558,24 +936,31 @@ eventType must be one of: "public_holiday", "college_holiday", "semester_holiday
         required: ['title', 'eventType', 'startDate', 'endDate', 'affectsAttendance'],
       },
     },
-    normalizeItems: (rawItems) =>
-      rawItems
+    normalizeResult: (rawParsed, rawText) => {
+      const rawItems = Array.isArray(rawParsed)
+        ? rawParsed
+        : extractJsonArrayFromResponse(rawText);
+
+      const list = rawItems
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map((item) => {
-          const title = String(item.title || '').trim();
-          const startDate = String(item.startDate || '').trim();
-          if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return null;
+          const title = String(item.title || item.event || item.occasion || '').trim();
+          const startDate = normalizeDateString(String(item.startDate || item.date || ''));
+          if (!title || !startDate) return null;
           const eventType = validTypes.has(String(item.eventType))
             ? (String(item.eventType) as ParsedCalendarEntry['eventType'])
-            : 'college_event';
-          const endRaw = String(item.endDate || '');
-          const endDate = /^\d{4}-\d{2}-\d{2}$/.test(endRaw) ? endRaw : startDate;
+            : inferEventTypeFromTitle(title);
+          const endDate =
+            normalizeDateString(String(item.endDate || '')) || startDate;
           return {
             title,
             eventType,
             startDate,
             endDate: endDate < startDate ? startDate : endDate,
-            affectsAttendance: Boolean(item.affectsAttendance),
+            affectsAttendance:
+              typeof item.affectsAttendance === 'boolean'
+                ? item.affectsAttendance
+                : eventType !== 'college_event' && eventType !== 'internal_assessment',
             substituteDayOfWeek:
               item.substituteDayOfWeek !== null && item.substituteDayOfWeek !== undefined
                 ? Math.min(6, Math.max(0, Number(item.substituteDayOfWeek)))
@@ -583,8 +968,13 @@ eventType must be one of: "public_holiday", "college_holiday", "semester_holiday
             description: String(item.description || '').trim(),
           };
         })
-        .filter((x): x is ParsedCalendarEntry => x !== null),
+        .filter((x): x is ParsedCalendarEntry => x !== null);
+
+      return list.length > 0 ? list : null;
+    },
   });
+
+  return result || [];
 }
 
 function normalizeTimeString(raw: string): string {
@@ -679,44 +1069,98 @@ function mapColumnarRowsToTimetable(rows: string[][]): ParsedTimetableEntry[] {
   return parsed;
 }
 
+async function readSpreadsheetRows(
+  base64Data: string,
+  mimeType: string,
+  filename: string
+): Promise<string[][]> {
+  const buffer = Buffer.from(base64Data, 'base64');
+  const lower = filename.toLowerCase();
+  if (mimeType === 'text/csv' || lower.endsWith('.csv')) {
+    const text = buffer.toString('utf-8').trim();
+    if (!text) return [];
+    return text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map(splitCsvLine);
+  }
+
+  if (lower.endsWith('.xlsx') || mimeType.includes('spreadsheet')) {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+    const sheet = workbook.worksheets[0];
+    if (!sheet) return [];
+    const rows: string[][] = [];
+    sheet.eachRow((row) => {
+      const vals: string[] = [];
+      row.eachCell({ includeEmpty: true }, (cell, colNum) => {
+        vals[colNum - 1] = getCellDisplayText(cell);
+      });
+      if (vals.some((v) => v && v.trim())) {
+        rows.push(vals);
+      }
+    });
+    return rows;
+  }
+  return [];
+}
+
 async function tryParseStructuredTimetableSpreadsheet(
   base64Data: string,
   mimeType: string,
   filename: string
 ): Promise<ParsedTimetableEntry[]> {
   try {
-    const buffer = Buffer.from(base64Data, 'base64');
-    const lower = filename.toLowerCase();
-    if (mimeType === 'text/csv' || lower.endsWith('.csv')) {
-      const text = buffer.toString('utf-8').trim();
-      if (!text) return [];
-      const rows = text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map(splitCsvLine);
-      return mapColumnarRowsToTimetable(rows);
-    }
-
-    if (lower.endsWith('.xlsx') || mimeType.includes('spreadsheet')) {
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
-      const sheet = workbook.worksheets[0];
-      if (!sheet) return [];
-      const rows: string[][] = [];
-      sheet.eachRow((row) => {
-        const vals: string[] = [];
-        row.eachCell({ includeEmpty: true }, (cell, colNum) => {
-          vals[colNum - 1] = getCellDisplayText(cell);
-        });
-        if (vals.some((v) => v && v.trim())) {
-          rows.push(vals);
-        }
-      });
-      return mapColumnarRowsToTimetable(rows);
-    }
+    const rows = await readSpreadsheetRows(base64Data, mimeType, filename);
+    return mapColumnarRowsToTimetable(rows);
   } catch {
     return [];
   }
-  return [];
+}
+
+async function tryParseStructuredCalendarSpreadsheet(
+  base64Data: string,
+  mimeType: string,
+  filename: string
+): Promise<ParsedCalendarEntry[]> {
+  try {
+    const rows = await readSpreadsheetRows(base64Data, mimeType, filename);
+    if (rows.length < 2) return [];
+    const header = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    const findCol = (candidates: string[]) =>
+      header.findIndex((h) => candidates.some((c) => h.includes(c)));
+
+    const titleIdx = findCol(['title', 'event', 'occasion', 'holiday', 'description', 'name']);
+    const startIdx = findCol(['start', 'date', 'from']);
+    const endIdx = findCol(['end', 'to']);
+    const typeIdx = findCol(['type', 'category']);
+    if (titleIdx < 0 || startIdx < 0) return [];
+
+    const parsed: ParsedCalendarEntry[] = [];
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      const title = (r[titleIdx] || '').trim();
+      const startDate = normalizeDateString(r[startIdx] || '');
+      if (!title || !startDate) continue;
+      const endDate =
+        (endIdx >= 0 ? normalizeDateString(r[endIdx] || '') : null) || startDate;
+      const eventType = inferEventTypeFromTitle(
+        `${typeIdx >= 0 ? r[typeIdx] || '' : ''} ${title}`
+      );
+      parsed.push({
+        title,
+        eventType,
+        startDate,
+        endDate: endDate < startDate ? startDate : endDate,
+        affectsAttendance:
+          eventType !== 'college_event' && eventType !== 'internal_assessment',
+        substituteDayOfWeek: null,
+        description: '',
+      });
+    }
+    return parsed;
+  } catch {
+    return [];
+  }
 }

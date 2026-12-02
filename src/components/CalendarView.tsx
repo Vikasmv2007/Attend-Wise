@@ -8,7 +8,9 @@ import {
   X,
   Slash,
   CalendarDays,
+  Upload,
 } from 'lucide-react';
+import { CalendarImporter, DraftCalendarRow } from './CalendarImporter.tsx';
 import {
   AcademicEvent,
   AcademicEventType,
@@ -54,6 +56,7 @@ interface Props {
     notes: string;
   }) => Promise<void>;
   onCreateAcademicEvent: (payload: Omit<AcademicEvent, 'id' | 'userId'>) => Promise<void>;
+  onImportAcademicEvents?: (events: Array<Omit<AcademicEvent, 'id' | 'userId'>>) => Promise<void>;
   onDeleteAcademicEvent: (id: number) => Promise<void>;
   onCreateProductivity: (payload: Omit<ProductivityEvent, 'id' | 'userId'>) => Promise<void>;
   onDeleteProductivity: (id: number) => Promise<void>;
@@ -109,6 +112,7 @@ export function CalendarView({
   onMarkAttendance,
   onAddExtraClass,
   onCreateAcademicEvent,
+  onImportAcademicEvents,
   onDeleteAcademicEvent,
   onCreateProductivity,
   onDeleteProductivity,
@@ -116,7 +120,11 @@ export function CalendarView({
   const [viewMode, setViewMode] = useState<ViewMode>('month');
   const [selectedDate, setSelectedDate] = useState<string>(todayDate);
   const [cursorDate, setCursorDate] = useState<string>(todayDate);
-  const [modalMode, setModalMode] = useState<'none' | 'academic' | 'extra_class' | 'productivity'>('none');
+  const [modalMode, setModalMode] = useState<
+    'none' | 'academic' | 'extra_class' | 'productivity' | 'import_calendar'
+  >('none');
+  const [importDraftRows, setImportDraftRows] = useState<DraftCalendarRow[]>([]);
+  const [importingEvents, setImportingEvents] = useState(false);
 
   // Academic Event modal state
   const [evTitle, setEvTitle] = useState('');
@@ -345,6 +353,20 @@ export function CalendarView({
               </button>
             ))}
           </div>
+
+          {onImportAcademicEvents && (
+            <button
+              type="button"
+              onClick={() => {
+                setImportDraftRows([]);
+                setModalMode('import_calendar');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import Calendar
+            </button>
+          )}
 
           <button
             type="button"
@@ -837,11 +859,17 @@ export function CalendarView({
 
       {/* Modals */}
       {modalMode !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 overflow-y-auto">
+          <div
+            className={`bg-white border border-slate-200 rounded-xl w-full p-6 space-y-4 ${
+              modalMode === 'import_calendar' ? 'max-w-4xl max-h-[90vh] overflow-y-auto' : 'max-w-md'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
-                {modalMode === 'academic'
+                {modalMode === 'import_calendar'
+                  ? 'Import Academic Calendar Document'
+                  : modalMode === 'academic'
                   ? 'Add Holiday / Academic Event'
                   : modalMode === 'extra_class'
                   ? `Add Extra Class (${selectedDate})`
@@ -855,6 +883,51 @@ export function CalendarView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {modalMode === 'import_calendar' && onImportAcademicEvents && (
+              <div className="space-y-4">
+                <CalendarImporter rows={importDraftRows} onChange={setImportDraftRows} />
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('none')}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importingEvents || importDraftRows.filter((r) => r.title.trim()).length === 0}
+                    onClick={async () => {
+                      const valid = importDraftRows
+                        .filter((r) => r.title.trim() && r.startDate)
+                        .map((r) => ({
+                          title: r.title.trim(),
+                          eventType: r.eventType,
+                          startDate: r.startDate,
+                          endDate: r.endDate || r.startDate,
+                          affectsAttendance: r.affectsAttendance,
+                          substituteDayOfWeek: r.substituteDayOfWeek,
+                          description: r.description,
+                        }));
+                      if (valid.length === 0) return;
+                      setImportingEvents(true);
+                      try {
+                        await onImportAcademicEvents(valid);
+                        setModalMode('none');
+                      } finally {
+                        setImportingEvents(false);
+                      }
+                    }}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+                  >
+                    {importingEvents
+                      ? 'Saving Events...'
+                      : `Save ${importDraftRows.filter((r) => r.title.trim()).length} Events to Calendar`}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {modalMode === 'academic' && (
               <form onSubmit={submitAcademicEvent} className="space-y-3.5">

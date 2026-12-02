@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   FileText,
@@ -7,9 +7,10 @@ import {
   Plus,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest, fileToBase64 } from '../lib/apiClient.ts';
+import { apiRequest, prepareUploadPayload } from '../lib/apiClient.ts';
 
 export interface DraftTimetableRow {
   id: string;
@@ -23,15 +24,45 @@ export interface DraftTimetableRow {
   sessionType: 'lecture' | 'lab' | 'tutorial';
 }
 
+export interface ExtractedSubjectLegend {
+  name: string;
+  code: string;
+  shortName: string;
+  instructor: string;
+}
+
+export interface ExtractedTimetableMetadata {
+  collegeName: string;
+  department: string;
+  semester: string;
+  section: string;
+}
+
+interface ParseTimetableResponse {
+  entries: Array<Omit<DraftTimetableRow, 'id'>>;
+  subjects?: ExtractedSubjectLegend[];
+  metadata?: ExtractedTimetableMetadata;
+}
+
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 interface Props {
   rows: DraftTimetableRow[];
   onChange: (rows: DraftTimetableRow[]) => void;
   availableSubjectNames?: string[];
+  onDocumentExtracted?: (details: {
+    entries: Array<Omit<DraftTimetableRow, 'id'>>;
+    subjects: ExtractedSubjectLegend[];
+    metadata: ExtractedTimetableMetadata;
+  }) => void;
 }
 
-export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }: Props) {
+export function TimetableImporter({
+  rows,
+  onChange,
+  availableSubjectNames = [],
+  onDocumentExtracted,
+}: Props) {
   const { getToken } = useAuth();
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,11 +70,25 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pastedText, setPastedText] = useState('');
   const [lastFile, setLastFile] = useState<File | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  const applyExtractedEntries = (
-    entries: Array<Omit<DraftTimetableRow, 'id'>>,
-    sourceLabel: string
-  ) => {
+  const cancelExtraction = () => {
+    abortControllerRef.current?.abort('cancelled');
+    abortControllerRef.current = null;
+    setExtracting(false);
+    setError('Extraction cancelled. You can retry, paste timetable text, or add slots manually.');
+  };
+
+  const applyExtractedResponse = (res: ParseTimetableResponse, sourceLabel: string) => {
+    const entries = res.entries || [];
+    const subjects = res.subjects || [];
+    const metadata = res.metadata || {
+      collegeName: '',
+      department: '',
+      semester: '',
+      section: '',
+    };
+
     const newRows: DraftTimetableRow[] = entries.map((item, idx) => ({
       id: `ext-${Date.now()}-${idx}`,
       subjectName: item.subjectName || '',
@@ -56,57 +101,69 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
       sessionType: item.sessionType || 'lecture',
     }));
 
-    if (newRows.length === 0) {
+    if (newRows.length === 0 && subjects.length === 0) {
       setError(
         `No timetable classes could be detected in ${sourceLabel}. Try a clearer crop/screenshot, paste the timetable text directly, or click "Add Slot" below.`
       );
-    } else {
-      onChange([...rows, ...newRows]);
-      setExtractedNotice(
-        `Extracted ${newRows.length} scheduled class slots from ${sourceLabel}. Please review and verify every entry below before saving.`
-      );
+      return;
     }
+
+    onChange([...rows, ...newRows]);
+    onDocumentExtracted?.({ entries, subjects, metadata });
+
+    const daySet = Array.from(new Set(newRows.map((r) => DAY_NAMES[r.dayOfWeek]))).filter(Boolean);
+    const syncedParts: string[] = [
+      `${newRows.length} class slots`,
+      `${subjects.length} subjects`,
+    ];
+    if (daySet.length > 0) syncedParts.push(`days (${daySet.join(', ')})`);
+    if (metadata.collegeName || metadata.department || metadata.section) {
+      syncedParts.push('header details');
+    }
+
+    setExtractedNotice(
+      `Extracted ${syncedParts.join(', ')} from ${sourceLabel}. All subjects, working days, and header details have been synced—please review every row below before saving.`
+    );
   };
 
   const processFile = async (file: File) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 35000);
+
     setLastFile(file);
     setError(null);
     setExtractedNotice(null);
     setExtracting(true);
     try {
-      const base64Data = await fileToBase64(file);
-      const lower = file.name.toLowerCase();
-      const mimeType =
-        file.type ||
-        (lower.endsWith('.csv')
-          ? 'text/csv'
-          : lower.endsWith('.xlsx')
-          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          : lower.endsWith('.pdf')
-          ? 'application/pdf'
-          : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-          ? 'image/jpeg'
-          : lower.endsWith('.webp')
-          ? 'image/webp'
-          : 'image/png');
-
-      const res = await apiRequest<{ entries: Array<Omit<DraftTimetableRow, 'id'>> }>(
+      const payload = await prepareUploadPayload(file);
+      const res = await apiRequest<ParseTimetableResponse>(
         '/api/parse-timetable',
         getToken,
         {
           method: 'POST',
-          body: JSON.stringify({
-            data: base64Data,
-            mimeType,
-            filename: file.name,
-          }),
+          signal: controller.signal,
+          body: JSON.stringify(payload),
         }
       );
 
-      applyExtractedEntries(res.entries || [], `"${file.name}"`);
+      applyExtractedResponse(res, `"${file.name}"`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to parse timetable file.');
+      if (controller.signal.aborted) {
+        const reason = controller.signal.reason;
+        if (reason === 'cancelled') return;
+        setError(
+          'Extraction timed out because the OCR service took too long. Click Retry Upload, paste the timetable text, or add slots manually.'
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to parse timetable file.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setExtracting(false);
     }
   };
@@ -120,26 +177,41 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
 
   const handleParseText = async () => {
     if (!pastedText.trim()) return;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 35000);
+
     setError(null);
     setExtractedNotice(null);
     setExtracting(true);
     try {
-      const res = await apiRequest<{ entries: Array<Omit<DraftTimetableRow, 'id'>> }>(
+      const res = await apiRequest<ParseTimetableResponse>(
         '/api/parse-timetable',
         getToken,
         {
           method: 'POST',
+          signal: controller.signal,
           body: JSON.stringify({ textContent: pastedText.trim() }),
         }
       );
-      applyExtractedEntries(res.entries || [], 'pasted text');
+      applyExtractedResponse(res, 'pasted text');
       if ((res.entries || []).length > 0) {
         setPastedText('');
         setShowPasteBox(false);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to parse timetable text.');
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === 'cancelled') return;
+        setError('Extraction timed out. Please try again or add entries manually.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to parse timetable text.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setExtracting(false);
     }
   };
@@ -178,7 +250,7 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
               Upload Weekly Timetable (Image, PDF, Excel, or CSV)
             </h4>
             <p className="text-xs text-slate-600">
-              Automatic OCR &amp; document extraction populates your weekly slots so you can verify and edit before saving.
+              Extracts subjects, faculty names, codes, rooms, and all weekly slots so you can verify and edit before saving.
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-500">
               <span className="inline-flex items-center gap-1.5">
@@ -221,6 +293,16 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
                 onChange={handleFileUpload}
               />
             </label>
+            {extracting && (
+              <button
+                type="button"
+                onClick={cancelExtraction}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel
+              </button>
+            )}
             <button
               type="button"
               onClick={addManualRow}
@@ -283,6 +365,8 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <th className="py-2.5 px-3 font-medium">Subject</th>
+                <th className="py-2.5 px-3 font-medium">Code</th>
+                <th className="py-2.5 px-3 font-medium">Faculty</th>
                 <th className="py-2.5 px-3 font-medium">Day</th>
                 <th className="py-2.5 px-3 font-medium">Start</th>
                 <th className="py-2.5 px-3 font-medium">End</th>
@@ -294,17 +378,35 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
             <tbody className="divide-y divide-slate-100">
               {rows.map((row) => (
                 <tr key={row.id} className="hover:bg-slate-50/60">
-                  <td className="py-2 px-3 min-w-[170px]">
+                  <td className="py-2 px-3 min-w-[165px]">
                     <input
                       type="text"
                       list="attendwise-subject-suggestions"
                       value={row.subjectName}
                       onChange={(e) => updateRow(row.id, { subjectName: e.target.value })}
                       placeholder="e.g. Java Programming"
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                     />
                   </td>
-                  <td className="py-2 px-3">
+                  <td className="py-2 px-2">
+                    <input
+                      type="text"
+                      value={row.subjectCode}
+                      onChange={(e) => updateRow(row.id, { subjectCode: e.target.value })}
+                      placeholder="Code"
+                      className="w-20 px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                    />
+                  </td>
+                  <td className="py-2 px-2">
+                    <input
+                      type="text"
+                      value={row.instructor}
+                      onChange={(e) => updateRow(row.id, { instructor: e.target.value })}
+                      placeholder="Faculty"
+                      className="w-28 px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                    />
+                  </td>
+                  <td className="py-2 px-2">
                     <select
                       value={row.dayOfWeek}
                       onChange={(e) => updateRow(row.id, { dayOfWeek: Number(e.target.value) })}
@@ -317,7 +419,7 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
                       ))}
                     </select>
                   </td>
-                  <td className="py-2 px-3">
+                  <td className="py-2 px-2">
                     <input
                       type="time"
                       value={row.startTime}
@@ -325,7 +427,7 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
                       className="px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                     />
                   </td>
-                  <td className="py-2 px-3">
+                  <td className="py-2 px-2">
                     <input
                       type="time"
                       value={row.endTime}
@@ -333,7 +435,7 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
                       className="px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                     />
                   </td>
-                  <td className="py-2 px-3">
+                  <td className="py-2 px-2">
                     <select
                       value={row.sessionType}
                       onChange={(e) =>
@@ -348,7 +450,7 @@ export function TimetableImporter({ rows, onChange, availableSubjectNames = [] }
                       <option value="tutorial">Tutorial</option>
                     </select>
                   </td>
-                  <td className="py-2 px-3">
+                  <td className="py-2 px-2">
                     <input
                       type="text"
                       value={row.room}

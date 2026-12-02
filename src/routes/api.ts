@@ -316,6 +316,36 @@ apiRouter.post('/calendar-events', async (req: AuthRequest, res: Response) => {
   }
 });
 
+apiRouter.post('/calendar-events/batch', async (req: AuthRequest, res: Response) => {
+  try {
+    const rawEvents = Array.isArray(req.body?.events) ? req.body.events : [];
+    const createdList = [];
+    for (const b of rawEvents) {
+      if (!b || typeof b.title !== 'string' || !b.title.trim() || !isISODate(b.startDate)) {
+        continue;
+      }
+      const endDate = isISODate(b.endDate) && b.endDate >= b.startDate ? b.endDate : b.startDate;
+      const created = await repo.createAcademicEvent(req.dbUser!.id, {
+        title: b.title.trim().slice(0, 140),
+        eventType: String(b.eventType || 'college_holiday'),
+        startDate: b.startDate,
+        endDate,
+        affectsAttendance: Boolean(b.affectsAttendance ?? true),
+        substituteDayOfWeek:
+          b.substituteDayOfWeek !== null && b.substituteDayOfWeek !== undefined
+            ? Math.min(6, Math.max(0, Number(b.substituteDayOfWeek)))
+            : null,
+        description: String(b.description || '').slice(0, 400),
+      });
+      createdList.push(created);
+    }
+    res.status(201).json({ events: createdList });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to import academic events';
+    res.status(500).json({ error: msg });
+  }
+});
+
 apiRouter.put('/calendar-events/:id', async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
@@ -568,13 +598,13 @@ apiRouter.post('/parse-timetable', async (req: AuthRequest, res: Response) => {
     if (!hasFile && !hasText) {
       return res.status(400).json({ error: 'Please upload a file or paste timetable text.' });
     }
-    const entries = await parseTimetableDocument({
+    const parsed = await parseTimetableDocument({
       base64Data: hasFile ? data : undefined,
       mimeType: typeof mimeType === 'string' ? mimeType : '',
       filename: String(filename || 'timetable'),
       textContent: hasText ? textContent : undefined,
     });
-    res.json({ entries });
+    res.json(parsed);
   } catch (error: unknown) {
     if (error instanceof GeminiServiceError) {
       return res.status(error.statusCode).json({ error: error.message });

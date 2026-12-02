@@ -350,6 +350,10 @@ function AttendWiseShell() {
     return (
       <OnboardingWizard
         initialProfile={workspace.profile}
+        initialSubjects={workspace.subjects}
+        initialTimetableSlots={workspace.timetableSlots}
+        initialAcademicEvents={workspace.academicEvents}
+        onCancel={forceOnboarding ? () => setForceOnboarding(false) : undefined}
         onComplete={async () => {
           setForceOnboarding(false);
           await fetchWorkspace();
@@ -599,6 +603,13 @@ function AttendWiseShell() {
                 await apiRequest('/api/calendar-events', getToken, {
                   method: 'POST',
                   body: JSON.stringify(payload),
+                });
+                await fetchWorkspace();
+              }}
+              onImportAcademicEvents={async (events) => {
+                await apiRequest('/api/calendar-events/batch', getToken, {
+                  method: 'POST',
+                  body: JSON.stringify({ events }),
                 });
                 await fetchWorkspace();
               }}

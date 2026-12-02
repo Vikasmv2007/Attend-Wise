@@ -44,3 +44,90 @@ export function fileToBase64(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+export async function prepareUploadPayload(
+  file: File
+): Promise<{ data: string; mimeType: string; filename: string }> {
+  const lower = file.name.toLowerCase();
+  const fallbackMime =
+    file.type ||
+    (lower.endsWith('.csv')
+      ? 'text/csv'
+      : lower.endsWith('.xlsx')
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : lower.endsWith('.pdf')
+      ? 'application/pdf'
+      : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+      ? 'image/jpeg'
+      : lower.endsWith('.webp')
+      ? 'image/webp'
+      : 'image/png');
+
+  const isCompressibleImage =
+    fallbackMime.startsWith('image/') &&
+    !fallbackMime.includes('svg') &&
+    !fallbackMime.includes('gif') &&
+    file.size > 350 * 1024;
+
+  if (isCompressibleImage) {
+    try {
+      const compressed = await compressImageToBase64(file, 1600, 0.85);
+      if (compressed) {
+        return { data: compressed, mimeType: 'image/jpeg', filename: file.name };
+      }
+    } catch {
+      // Fallback to original file if canvas compression fails
+    }
+  }
+
+  const data = await fileToBase64(file);
+  return { data, mimeType: fallbackMime, filename: file.name };
+}
+
+function compressImageToBase64(
+  file: File,
+  maxDimension: number,
+  quality: number
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width <= maxDimension && height <= maxDimension && file.size <= 700 * 1024) {
+          URL.revokeObjectURL(url);
+          resolve(null);
+          return;
+        }
+        const scale = Math.min(1, maxDimension / Math.max(width, height));
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        URL.revokeObjectURL(url);
+        const comma = dataUrl.indexOf(',');
+        resolve(comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl);
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
