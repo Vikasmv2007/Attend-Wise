@@ -194,9 +194,13 @@ function AttendWiseShell() {
         if (activeClass) {
           setLocationPromptSession(activeClass);
           if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            new Notification(`AttendWise: ${activeClass.subjectName}`, {
-              body: `Your ${activeClass.subjectName} class is scheduled now. Are you attending this class?`,
-            });
+            try {
+              new Notification(`AttendWise: ${activeClass.subjectName}`, {
+                body: `Your ${activeClass.subjectName} class is scheduled now. Are you attending this class?`,
+              });
+            } catch {
+              // Some embedded/mobile environments block Notification constructor
+            }
           }
         } else {
           setLocationBannerMsg(
@@ -223,6 +227,7 @@ function AttendWiseShell() {
     await apiRequest('/api/attendance', getToken, {
       method: 'POST',
       body: JSON.stringify({
+        recordId: sess.recordId,
         subjectId: sess.subjectId,
         slotId: sess.slotId,
         date: sess.date,
@@ -366,7 +371,7 @@ function AttendWiseShell() {
 
   const upcomingHolidays = workspace.academicEvents.filter(
     (ev) =>
-      ev.startDate >= todayDate &&
+      ev.endDate >= todayDate &&
       ['public_holiday', 'college_holiday', 'semester_holiday', 'vacation', 'exam'].includes(
         ev.eventType
       )

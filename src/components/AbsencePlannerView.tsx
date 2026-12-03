@@ -40,6 +40,20 @@ export function AbsencePlannerView({
   );
   const [hypotheticalMisses, setHypotheticalMisses] = useState<number>(1);
   const [subjectReason, setSubjectReason] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const runAction = async (fn: () => Promise<void>, fallbackMsg: string) => {
+    setActionError(null);
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : fallbackMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const daySimulation = useMemo(
     () => simulateDayAbsence(targetDate, engineInput),
@@ -117,6 +131,12 @@ export function AbsencePlannerView({
         </span>
       </div>
 
+      {actionError && (
+        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+          {actionError}
+        </div>
+      )}
+
       {mode === 'full_day' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-slate-100">
@@ -151,23 +171,33 @@ export function AbsencePlannerView({
                 {daySimulation.hasFullDayPlannedAbsence && daySimulation.fullDayPlannedAbsenceId ? (
                   <button
                     type="button"
-                    onClick={() => onCancelPlannedAbsence(daySimulation.fullDayPlannedAbsenceId!)}
-                    className="px-4 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg whitespace-nowrap"
+                    disabled={busy}
+                    onClick={() =>
+                      runAction(
+                        () => onCancelPlannedAbsence(daySimulation.fullDayPlannedAbsenceId!),
+                        'Failed to cancel planned absence.'
+                      )
+                    }
+                    className="px-4 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg whitespace-nowrap disabled:opacity-50"
                   >
                     Cancel Planned Absence for {targetDate}
                   </button>
                 ) : (
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() =>
-                      onSavePlannedAbsence({
-                        date: targetDate,
-                        subjectId: null,
-                        slotId: null,
-                        reason: dayReason.trim(),
-                      })
+                      runAction(async () => {
+                        await onSavePlannedAbsence({
+                          date: targetDate,
+                          subjectId: null,
+                          slotId: null,
+                          reason: dayReason.trim(),
+                        });
+                        setDayReason('');
+                      }, 'Failed to save planned absence.')
                     }
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap disabled:opacity-50"
                   >
                     Save Full-Day Planned Absence
                   </button>
@@ -299,15 +329,18 @@ export function AbsencePlannerView({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Simulate Missing Next <span className="font-mono font-bold">{hypotheticalMisses}</span> Class(es)
+                    Simulate Missing Next{' '}
+                    <span className="font-mono font-bold">{subjectSimResult?.misses ?? 0}</span>{' '}
+                    Class(es)
                   </label>
                   <input
                     type="range"
                     min={0}
                     max={Math.max(1, Math.min(15, selectedForecast.upcomingClassesCount))}
-                    value={hypotheticalMisses}
+                    disabled={selectedForecast.upcomingClassesCount === 0}
+                    value={Math.min(hypotheticalMisses, Math.max(0, selectedForecast.upcomingClassesCount))}
                     onChange={(e) => setHypotheticalMisses(Number(e.target.value))}
-                    className="w-full accent-blue-600"
+                    className="w-full accent-blue-600 disabled:opacity-40"
                   />
                 </div>
 
@@ -322,17 +355,23 @@ export function AbsencePlannerView({
                     />
                     <button
                       type="button"
+                      disabled={busy || selectedForecast.nextScheduledSession.isPlannedAbsent}
                       onClick={() =>
-                        onSavePlannedAbsence({
-                          date: selectedForecast.nextScheduledSession!.date,
-                          subjectId: selectedForecast.subject.id,
-                          slotId: selectedForecast.nextScheduledSession!.slotId,
-                          reason: subjectReason.trim(),
-                        })
+                        runAction(async () => {
+                          await onSavePlannedAbsence({
+                            date: selectedForecast.nextScheduledSession!.date,
+                            subjectId: selectedForecast.subject.id,
+                            slotId: selectedForecast.nextScheduledSession!.slotId,
+                            reason: subjectReason.trim(),
+                          });
+                          setSubjectReason('');
+                        }, 'Failed to save planned absence.')
                       }
-                      className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
+                      className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap disabled:opacity-50"
                     >
-                      Plan Next Class
+                      {selectedForecast.nextScheduledSession.isPlannedAbsent
+                        ? 'Already Planned'
+                        : 'Plan Next Class'}
                     </button>
                   </div>
                 )}
@@ -455,25 +494,37 @@ export function AbsencePlannerView({
                   {pa.status === 'active' ? (
                     <button
                       type="button"
-                      onClick={() => onCancelPlannedAbsence(pa.id)}
-                      className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(() => onCancelPlannedAbsence(pa.id), 'Failed to cancel planned absence.')
+                      }
+                      className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg disabled:opacity-50"
                     >
                       Cancel Plan
                     </button>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => onReactivatePlannedAbsence(pa.id)}
-                      className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(
+                          () => onReactivatePlannedAbsence(pa.id),
+                          'Failed to reactivate planned absence.'
+                        )
+                      }
+                      className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg disabled:opacity-50"
                     >
                       Reactivate
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => onDeletePlannedAbsence(pa.id)}
+                    disabled={busy}
+                    onClick={() =>
+                      runAction(() => onDeletePlannedAbsence(pa.id), 'Failed to delete planned absence.')
+                    }
                     aria-label="Delete planned absence"
-                    className="p-1.5 text-slate-400 hover:text-red-600"
+                    className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

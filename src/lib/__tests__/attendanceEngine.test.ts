@@ -272,3 +272,28 @@ test('Manual attendance correction and semester ending edge cases', () => {
   assert.equal(java.upcomingClassesCount, 0);
   assert.equal(java.maxAdditionalMissableSemester, 0);
 });
+
+test('Day absence simulation does not double-count already finalized sessions on referenceDate', () => {
+  const input = makeBaseInput({
+    attendanceRecords: [
+      {
+        id: 101,
+        subjectId: 1,
+        slotId: 101,
+        date: '2026-12-07',
+        startTime: '09:00',
+        endTime: '10:00',
+        status: 'attended',
+        verificationMethod: 'manual',
+        notes: 'Already attended morning class',
+      },
+    ],
+  });
+
+  const sim = simulateDayAbsence('2026-12-07', input);
+  // Java on 2026-12-07 was already attended, so simulating missing 2026-12-07 must exclude it
+  const javaImpact = sim.subjectImpacts.find((s) => s.subjectId === 1);
+  assert.equal(javaImpact, undefined);
+  assert.equal(sim.subjectImpacts.length, 2);
+});
+

@@ -72,44 +72,54 @@ function parseUpstreamError(err: unknown): { code: number; message: string; tran
   const is429 = code === 429 || lower.includes('resource_exhausted') || lower.includes('rate');
   const is504 = code === 504 || lower.includes('timed out') || lower.includes('timeout');
   const is500 = code === 500 || code === 502;
+  const isAuth =
+    code === 401 ||
+    code === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied');
 
+  if (isAuth) {
+    return {
+      code,
+      message: `Unable to authenticate document parsing with the configured Gemini API key (${message}). Check Settings > Secrets.`,
+      transient: false,
+    };
+  }
+  if (is404) {
+    return {
+      code: 404,
+      message: `Model unavailable (${message}).`,
+      transient: false,
+    };
+  }
   if (is504) {
     return {
       code: 504,
       message:
-        'Document extraction timed out while waiting for the OCR service. Please try again with a cropped image or paste the timetable text.',
+        'Document extraction timed out while waiting for the Gemini OCR service. Please try again with a cropped image or paste the timetable text.',
       transient: true,
     };
   }
   if (is503) {
     return {
       code: 503,
-      message:
-        'The document OCR service is temporarily experiencing high demand. Please try uploading again in a few seconds, or add entries manually.',
+      message: `The Gemini OCR service is temporarily experiencing high demand (${message}). Please try again in a few seconds, or add entries manually.`,
       transient: true,
     };
   }
   if (is429) {
     return {
       code: 429,
-      message:
-        'Rate limit reached for document extraction. Please wait a moment and try again, or add entries manually.',
+      message: `Rate limit reached for document extraction (${message}). Please wait a moment and try again, or add entries manually.`,
       transient: true,
-    };
-  }
-  if (code === 403 || code === 400 || lower.includes('api_key_invalid')) {
-    return {
-      code,
-      message:
-        'Unable to authenticate document parsing with the configured Gemini API key. Check Settings > Secrets.',
-      transient: false,
     };
   }
 
   return {
     code,
     message: is500
-      ? 'Document extraction encountered a temporary server error. Please try again.'
+      ? `Document extraction encountered a temporary server error (${message}). Please try again.`
       : message,
     transient: is500,
   };
@@ -260,17 +270,25 @@ async function generateStructuredResult<T>(params: {
   normalizeResult: (rawParsed: unknown, rawText: string) => T | null;
 }): Promise<T | null> {
   const ai = getGeminiClient();
-  const attempts: Array<{ model: string; useSchema: boolean; delayMs: number; timeoutMs: number }> = [
-    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 0, timeoutMs: 18000 },
-    { model: 'gemini-3.1-flash-lite', useSchema: true, delayMs: 0, timeoutMs: 15000 },
-    { model: 'gemini-2.5-flash', useSchema: true, delayMs: 200, timeoutMs: 18000 },
-    { model: 'gemini-2.5-flash', useSchema: false, delayMs: 500, timeoutMs: 14000 },
-    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 1500, timeoutMs: 18000 },
+  const attempts: Array<{
+    model: string;
+    useSchema: boolean;
+    useThinking: boolean;
+    delayMs: number;
+    timeoutMs: number;
+  }> = [
+    { model: 'gemini-3.5-flash-lite', useSchema: true, useThinking: false, delayMs: 0, timeoutMs: 22000 },
+    { model: 'gemini-4-hydrogen', useSchema: true, useThinking: true, delayMs: 0, timeoutMs: 22000 },
+    { model: 'gemini-3.1-flash-lite', useSchema: true, useThinking: false, delayMs: 250, timeoutMs: 18000 },
+    { model: 'gemini-3.5-flash-lite', useSchema: false, useThinking: false, delayMs: 400, timeoutMs: 18000 },
+    { model: 'gemini-4-hydrogen', useSchema: false, useThinking: false, delayMs: 800, timeoutMs: 18000 },
   ];
 
   const startedAt = Date.now();
-  const maxWallMs = 50000;
+  const maxWallMs = 58000;
   let lastParsedError: { code: number; message: string; transient: boolean } | null = null;
+  let preferredTransientError: { code: number; message: string; transient: boolean } | null = null;
+  const attemptSummaries: string[] = [];
 
   for (const step of attempts) {
     const elapsed = Date.now() - startedAt;
@@ -291,7 +309,7 @@ async function generateStructuredResult<T>(params: {
         systemInstruction: params.systemInstruction,
         responseMimeType: 'application/json',
       };
-      if (step.model === 'gemini-4-hydrogen') {
+      if (step.model === 'gemini-4-hydrogen' && step.useThinking) {
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
       if (step.useSchema) {
@@ -314,23 +332,30 @@ async function generateStructuredResult<T>(params: {
       if (normalized !== null) {
         return normalized;
       }
+      attemptSummaries.push(`${step.model}: empty/unparseable response`);
     } catch (err) {
-      lastParsedError = parseUpstreamError(err);
-      const isAuthError =
-        lastParsedError.code === 401 ||
-        lastParsedError.code === 403 ||
-        lastParsedError.message.toLowerCase().includes('api key');
-      if (isAuthError) {
-        throw new GeminiServiceError(lastParsedError.message, lastParsedError.code);
+      const parsed = parseUpstreamError(err);
+      lastParsedError = parsed;
+      if (parsed.transient && !preferredTransientError) {
+        preferredTransientError = parsed;
       }
-      if (!lastParsedError.transient && step.model === 'gemini-4-hydrogen' && !step.useSchema) {
-        throw new GeminiServiceError(lastParsedError.message, lastParsedError.code);
+      const rawShort = err instanceof Error ? err.message.slice(0, 140) : String(err).slice(0, 140);
+      attemptSummaries.push(`${step.model} (${parsed.code}): ${rawShort}`);
+
+      const isAuthError =
+        parsed.code === 401 ||
+        parsed.code === 403 ||
+        parsed.message.toLowerCase().includes('api key');
+      if (isAuthError) {
+        throw new GeminiServiceError(parsed.message, parsed.code);
       }
     }
   }
 
-  if (lastParsedError) {
-    throw new GeminiServiceError(lastParsedError.message, lastParsedError.code);
+  const finalError = preferredTransientError || lastParsedError;
+  if (finalError) {
+    console.error('[Gemini OCR] All attempts failed:', attemptSummaries.join(' | '));
+    throw new GeminiServiceError(finalError.message, finalError.code);
   }
   return null;
 }
@@ -576,13 +601,21 @@ function normalizeTimetableResults(
           ? 'tutorial'
           : 'lecture';
 
+      const startTime = normalizeTimeString(String(item.startTime || '09:00'));
+      const rawEnd = item.endTime ? String(item.endTime).trim() : '';
+      let endTime = rawEnd ? normalizeTimeString(rawEnd) : '';
+      if (!endTime || endTime <= startTime) {
+        const [sh, sm] = startTime.split(':').map(Number);
+        endTime = `${String(Math.min(23, (sh || 0) + 1)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+      }
+
       return {
         subjectName: name,
         subjectCode: rawCode || matchedLegend?.code || '',
         instructor: String(item.instructor || item.faculty || '').trim() || matchedLegend?.instructor || '',
         dayOfWeek: parseDayOfWeekValue(item.dayOfWeek ?? item.day),
-        startTime: normalizeTimeString(String(item.startTime || '09:00')),
-        endTime: normalizeTimeString(String(item.endTime || '10:00')),
+        startTime,
+        endTime,
         room: String(item.room || '').trim(),
         sessionType,
       };
@@ -814,27 +847,34 @@ export function normalizeDateString(raw: string, fallbackYear = new Date().getFu
     return toISODateParts(y, b, a);
   }
 
-  // "15 Aug 2026", "15th August, 2026", "15 Aug"
-  const dmText = s.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:,?\s*(\d{4}))?/i);
+  // "15 Aug 2026", "15-Aug-2026", "15th August, 2026", "15 Aug"
+  const dmText = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-/]+([A-Za-z]+)(?:[\s,-/]+(\d{2,4}))?/i);
   if (dmText) {
     const m = MONTH_MAP[dmText[2].toLowerCase()];
     if (m) {
-      return toISODateParts(dmText[3] ? Number(dmText[3]) : fallbackYear, m, Number(dmText[1]));
+      let y = dmText[3] ? Number(dmText[3]) : fallbackYear;
+      if (y < 100) y += 2000;
+      return toISODateParts(y, m, Number(dmText[1]));
     }
   }
 
   // "Aug 15, 2026", "August 15"
-  const mdText = s.match(/^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i);
+  const mdText = s.match(/^([A-Za-z]+)[\s-/]+(\d{1,2})(?:st|nd|rd|th)?(?:[\s,-]+(\d{2,4}))?/i);
   if (mdText) {
     const m = MONTH_MAP[mdText[1].toLowerCase()];
     if (m) {
-      return toISODateParts(mdText[3] ? Number(mdText[3]) : fallbackYear, m, Number(mdText[2]));
+      let y = mdText[3] ? Number(mdText[3]) : fallbackYear;
+      if (y < 100) y += 2000;
+      return toISODateParts(y, m, Number(mdText[2]));
     }
   }
 
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10);
+    if (s.endsWith('Z')) {
+      return parsed.toISOString().slice(0, 10);
+    }
+    return toISODateParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
   }
   return null;
 }
@@ -991,8 +1031,8 @@ Rules:
 }
 
 function normalizeTimeString(raw: string): string {
-  const cleaned = raw.trim().replace('.', ':');
-  const match = cleaned.match(/^(\d{1,2}):(\d{2})\s*(am|pm)?/i);
+  const cleaned = raw.trim().replace(/\./g, ':');
+  const match = cleaned.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?/i);
   if (!match) return '09:00';
   let h = Number(match[1]);
   const m = Math.min(59, Math.max(0, Number(match[2])));

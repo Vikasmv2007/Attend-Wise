@@ -195,13 +195,13 @@ apiRouter.put('/subjects/:id', async (req: AuthRequest, res: Response) => {
     if (typeof b.color === 'string') updates.color = b.color;
     if (b.minAttendance === null || b.minAttendance === '') {
       updates.minAttendance = null;
-    } else if (typeof b.minAttendance === 'number') {
+    } else if (typeof b.minAttendance === 'number' && Number.isFinite(b.minAttendance)) {
       updates.minAttendance = Math.min(100, Math.max(0, b.minAttendance));
     }
-    if (typeof b.conductedOffset === 'number') {
+    if (typeof b.conductedOffset === 'number' && Number.isFinite(b.conductedOffset)) {
       updates.conductedOffset = Math.max(0, Math.floor(b.conductedOffset));
     }
-    if (typeof b.attendedOffset === 'number') {
+    if (typeof b.attendedOffset === 'number' && Number.isFinite(b.attendedOffset)) {
       updates.attendedOffset = Math.max(0, Math.floor(b.attendedOffset));
     }
 
@@ -361,7 +361,10 @@ apiRouter.put('/calendar-events/:id', async (req: AuthRequest, res: Response) =>
     if (typeof b.title === 'string' && b.title.trim()) updates.title = b.title.trim().slice(0, 140);
     if (typeof b.eventType === 'string') updates.eventType = b.eventType;
     if (isISODate(b.startDate)) updates.startDate = b.startDate;
-    if (isISODate(b.endDate)) updates.endDate = b.endDate;
+    if (isISODate(b.endDate)) {
+      updates.endDate =
+        isISODate(b.startDate) && b.endDate < b.startDate ? b.startDate : b.endDate;
+    }
     if (typeof b.affectsAttendance === 'boolean') updates.affectsAttendance = b.affectsAttendance;
     if (b.substituteDayOfWeek === null || Number.isInteger(b.substituteDayOfWeek)) {
       updates.substituteDayOfWeek = b.substituteDayOfWeek;
@@ -402,7 +405,13 @@ apiRouter.post('/attendance', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Invalid attendance status' });
     }
 
+    const recordId =
+      typeof b.recordId === 'number' && Number.isInteger(b.recordId) && b.recordId > 0
+        ? b.recordId
+        : null;
+
     const saved = await repo.upsertAttendanceRecord(req.dbUser!.id, {
+      recordId,
       subjectId,
       slotId: b.slotId ? Number(b.slotId) : null,
       date: b.date,

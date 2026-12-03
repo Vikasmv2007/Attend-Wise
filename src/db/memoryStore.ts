@@ -156,6 +156,8 @@ export function memUpdateSubject(
   const row = state.subjects.find((s) => s.id === subjectId && s.userId === userId);
   if (!row) return null;
   Object.assign(row, data);
+  row.conductedOffset = Math.max(0, Math.floor(row.conductedOffset || 0));
+  row.attendedOffset = Math.min(row.conductedOffset, Math.max(0, Math.floor(row.attendedOffset || 0)));
   return row;
 }
 
@@ -271,11 +273,26 @@ export function memDeleteAcademicEvent(userId: number, eventId: number) {
 
 export function memUpsertAttendanceRecord(
   userId: number,
-  data: Omit<typeof attendanceRecords.$inferInsert, 'userId'>
+  data: Omit<typeof attendanceRecords.$inferInsert, 'userId'> & { recordId?: number | null }
 ) {
   const state = getState();
   const subj = state.subjects.find((s) => s.id === data.subjectId && s.userId === userId);
   if (!subj) return null;
+
+  if (data.recordId) {
+    const byId = state.attendanceRecords.find(
+      (r) => r.userId === userId && r.id === data.recordId && r.subjectId === data.subjectId
+    );
+    if (byId) {
+      byId.status = data.status;
+      byId.verificationMethod = data.verificationMethod || byId.verificationMethod;
+      byId.notes = data.notes ?? byId.notes;
+      byId.startTime = data.startTime;
+      byId.endTime = data.endTime;
+      byId.updatedAt = new Date();
+      return byId;
+    }
+  }
 
   if (data.slotId) {
     const existing = state.attendanceRecords.find(
@@ -326,12 +343,27 @@ export function memCreatePlannedAbsence(
     const subj = state.subjects.find((s) => s.id === data.subjectId && s.userId === userId);
     if (!subj) return null;
   }
+  const normSubj = data.subjectId ?? null;
+  const normSlot = data.slotId ?? null;
+  const existingActive = state.plannedAbsences.find(
+    (p) =>
+      p.userId === userId &&
+      p.status === 'active' &&
+      p.date === data.date &&
+      (p.subjectId ?? null) === normSubj &&
+      (p.slotId ?? null) === normSlot
+  );
+  if (existingActive) {
+    if (data.reason) existingActive.reason = data.reason;
+    return existingActive;
+  }
+
   const row: PlannedAbsenceRow = {
     id: allocId(),
     userId,
     date: data.date,
-    subjectId: data.subjectId ?? null,
-    slotId: data.slotId ?? null,
+    subjectId: normSubj,
+    slotId: normSlot,
     reason: data.reason ?? '',
     status: data.status ?? 'active',
     createdAt: new Date(),
@@ -458,6 +490,14 @@ export function memSaveOnboardingSetup(
   const state = getState();
   memUpdateUserProfile(userId, { ...payload.profile, onboardingCompleted: true });
 
+  const oldSubjNameById = new Map(
+    state.subjects
+      .filter((s) => s.userId === userId)
+      .map((s) => [s.id, s.name.trim().toLowerCase()])
+  );
+  const oldRecords = state.attendanceRecords.filter((r) => r.userId === userId);
+  const oldAbsences = state.plannedAbsences.filter((p) => p.userId === userId);
+
   state.timetableSlots = state.timetableSlots.filter((s) => s.userId !== userId);
   state.attendanceRecords = state.attendanceRecords.filter((r) => r.userId !== userId);
   state.plannedAbsences = state.plannedAbsences.filter((p) => p.userId !== userId);
@@ -467,14 +507,16 @@ export function memSaveOnboardingSetup(
   const subjectIdByName = new Map<string, number>();
 
   for (const s of payload.subjects) {
+    const conductedOffset = Math.max(0, Number(s.conductedOffset) || 0);
+    const attendedOffset = Math.min(conductedOffset, Math.max(0, Number(s.attendedOffset) || 0));
     const inserted = memCreateSubject(userId, {
       name: s.name,
       code: s.code || '',
       instructor: s.instructor || '',
       color: s.color || '#2563EB',
       minAttendance: s.minAttendance ?? null,
-      conductedOffset: Math.max(0, Number(s.conductedOffset) || 0),
-      attendedOffset: Math.max(0, Number(s.attendedOffset) || 0),
+      conductedOffset,
+      attendedOffset,
     });
     subjectIdByName.set(s.name.trim().toLowerCase(), inserted.id);
   }
@@ -503,6 +545,34 @@ export function memSaveOnboardingSetup(
       room: slot.room || '',
       sessionType: slot.sessionType || 'lecture',
     });
+  }
+
+  // Re-attach preserved attendance records and planned absences for matching subjects
+  for (const rec of oldRecords) {
+    const subjName = oldSubjNameById.get(rec.subjectId);
+    const mappedSubjId = subjName ? subjectIdByName.get(subjName) : undefined;
+    if (!mappedSubjId) continue;
+    state.attendanceRecords.push({
+      ...rec,
+      subjectId: mappedSubjId,
+      slotId: null,
+    });
+  }
+
+  for (const pa of oldAbsences) {
+    if (pa.subjectId === null) {
+      state.plannedAbsences.push({ ...pa, slotId: null });
+    } else {
+      const subjName = oldSubjNameById.get(pa.subjectId);
+      const mappedSubjId = subjName ? subjectIdByName.get(subjName) : undefined;
+      if (mappedSubjId) {
+        state.plannedAbsences.push({
+          ...pa,
+          subjectId: mappedSubjId,
+          slotId: null,
+        });
+      }
+    }
   }
 
   for (const ev of payload.academicEvents) {

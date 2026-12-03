@@ -569,15 +569,18 @@ export function simulateDayAbsence(
       pa.slotId === null
   );
 
-  // Group active/future sessions on targetDate by subjectId
+  // Group unfinalized/upcoming sessions on targetDate by subjectId
   const countBySubject = new Map<number, number>();
-  const alreadyPlannedBySubject = new Map<number, boolean>();
+  const alreadyPlannedCountBySubject = new Map<number, number>();
 
   for (const sess of scheduledClasses) {
-    if (sess.status === 'cancelled') continue;
+    if (sess.status !== 'upcoming' && sess.status !== 'planned_absence') continue;
     countBySubject.set(sess.subjectId, (countBySubject.get(sess.subjectId) || 0) + 1);
     if (sess.isPlannedAbsent) {
-      alreadyPlannedBySubject.set(sess.subjectId, true);
+      alreadyPlannedCountBySubject.set(
+        sess.subjectId,
+        (alreadyPlannedCountBySubject.get(sess.subjectId) || 0) + 1
+      );
     }
   }
 
@@ -587,25 +590,29 @@ export function simulateDayAbsence(
     const fc = forecastMap.get(subjectId);
     if (!fc) continue;
 
-    const alreadyCountedInPlan = alreadyPlannedBySubject.get(subjectId) ? sessionsOnDay : 0;
+    const alreadyCountedInPlan = alreadyPlannedCountBySubject.get(subjectId) || 0;
     const additionalMissed = Math.max(0, sessionsOnDay - alreadyCountedInPlan);
 
     const immediateConducted = fc.conducted + sessionsOnDay;
     const immediateIfMissedPct =
       calculatePercentage(fc.attended, immediateConducted) ?? 0;
 
-    // Semester-end impact if student misses targetDate and attends remaining non-planned classes
+    const isFutureOrToday = targetDate >= input.referenceDate;
+    const extraConductedNotInFuture = isFutureOrToday ? 0 : sessionsOnDay;
+    const totalProjectedConducted = fc.projectedConducted + extraConductedNotInFuture;
+
+    // Semester-end impact if student attends vs misses targetDate
     const projectedIfAttendedAtEnd =
-      fc.projectedAttended + (alreadyCountedInPlan > 0 ? alreadyCountedInPlan : 0);
+      fc.projectedAttended + alreadyCountedInPlan + extraConductedNotInFuture;
     const projectedIfAttendedPct =
-      fc.projectedConducted > 0
-        ? (projectedIfAttendedAtEnd / fc.projectedConducted) * 100
+      totalProjectedConducted > 0
+        ? (projectedIfAttendedAtEnd / totalProjectedConducted) * 100
         : fc.currentPercentage ?? 0;
 
     const projectedIfAbsentAtEnd = Math.max(0, fc.projectedAttended - additionalMissed);
     const projectedIfAbsentPct =
-      fc.projectedConducted > 0
-        ? (projectedIfAbsentAtEnd / fc.projectedConducted) * 100
+      totalProjectedConducted > 0
+        ? (projectedIfAbsentAtEnd / totalProjectedConducted) * 100
         : immediateIfMissedPct;
 
     const keepsAboveRequiredImmediate =
@@ -640,7 +647,7 @@ export function simulateDayAbsence(
       keepsAboveRequiredImmediate,
       keepsAboveRequiredSemester,
       riskStatus,
-      alreadyPlannedAbsent: Boolean(alreadyPlannedBySubject.get(subjectId)),
+      alreadyPlannedAbsent: alreadyCountedInPlan >= sessionsOnDay,
       recoveryClassesIfMissed,
     });
   }
@@ -790,7 +797,7 @@ export function generateNotifications(
         ['public_holiday', 'college_holiday', 'semester_holiday', 'vacation'].includes(
           ev.eventType
         ) &&
-        ev.startDate >= today &&
+        ev.endDate >= today &&
         ev.startDate <= nextWeek
     );
     for (const h of holidays) {
@@ -812,7 +819,7 @@ export function generateNotifications(
     const exams = input.academicEvents.filter(
       (ev) =>
         ['exam', 'internal_assessment'].includes(ev.eventType) &&
-        ev.startDate >= today &&
+        ev.endDate >= today &&
         ev.startDate <= twoWeeks
     );
     for (const ex of exams) {

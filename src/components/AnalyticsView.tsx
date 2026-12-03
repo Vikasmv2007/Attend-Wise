@@ -132,7 +132,7 @@ export function AnalyticsView({
                       />
                       <div
                         className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70"
-                        style={{ left: `${f.requiredPercentage}%` }}
+                        style={{ left: `${Math.min(99.5, f.requiredPercentage)}%` }}
                         title={`Required ${f.requiredPercentage}%`}
                       />
                     </div>

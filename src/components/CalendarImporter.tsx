@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest, prepareUploadPayload } from '../lib/apiClient.ts';
+import { getLocalTodayISO } from '../lib/attendanceEngine.ts';
 import { AcademicEventType } from '../types/attendwise.ts';
 
 export interface DraftCalendarRow {
@@ -78,7 +79,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 60000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 68000);
 
     setLastFile(file);
     setError(null);
@@ -128,7 +129,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 60000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 68000);
 
     setError(null);
     setNotice(null);
@@ -165,7 +166,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
   };
 
   const addManualEvent = () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalTodayISO();
     onChange([
       ...rows,
       {

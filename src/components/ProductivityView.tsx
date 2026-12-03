@@ -38,6 +38,8 @@ export function ProductivityView({
   const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
   const [notes, setNotes] = useState('');
   const [filterCat, setFilterCat] = useState<string>('all');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const freeDays = useMemo(
     () => findProductivityDays(engineInput, productivityEvents, 21),
@@ -57,18 +59,42 @@ export function ProductivityView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    await onCreateProductivity({
-      title: title.trim(),
-      category,
-      date,
-      startTime,
-      endTime,
-      completed: false,
-      priority,
-      notes: notes.trim(),
-    });
-    setTitle('');
-    setNotes('');
+    if (endTime <= startTime) {
+      setErrorMsg('End time must be after start time.');
+      return;
+    }
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await onCreateProductivity({
+        title: title.trim(),
+        category,
+        date,
+        startTime,
+        endTime,
+        completed: false,
+        priority,
+        notes: notes.trim(),
+      });
+      setTitle('');
+      setNotes('');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create productivity block.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runAction = async (fn: () => Promise<void>, fallbackMsg: string) => {
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : fallbackMsg);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -79,6 +105,12 @@ export function ProductivityView({
           Balance coding, projects, hackathons, and learning alongside your college timetable with clear attendance visibility.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+          {errorMsg}
+        </div>
+      )}
 
       {/* Free Day Explorer */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -264,10 +296,11 @@ export function ProductivityView({
 
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+            disabled={busy}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" />
-            Add to Productivity Schedule
+            {busy ? 'Saving...' : 'Add to Productivity Schedule'}
           </button>
         </form>
 
@@ -309,9 +342,12 @@ export function ProductivityView({
                   <div className="flex items-start gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={() => onToggleComplete(ev)}
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(() => onToggleComplete(ev), 'Failed to update task status.')
+                      }
                       aria-label="Toggle completed"
-                      className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                      className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 disabled:opacity-50 ${
                         ev.completed
                           ? 'bg-emerald-600 border-emerald-600 text-white'
                           : 'border-slate-300 bg-white hover:border-blue-500'
@@ -342,9 +378,12 @@ export function ProductivityView({
                     )}
                     <button
                       type="button"
-                      onClick={() => onDeleteProductivity(ev.id)}
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(() => onDeleteProductivity(ev.id), 'Failed to delete task.')
+                      }
                       aria-label="Delete task"
-                      className="p-1 text-slate-400 hover:text-red-600"
+                      className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

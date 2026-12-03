@@ -24,6 +24,7 @@ import {
 import {
   addDays,
   eachDateInRange,
+  formatISODate,
   getDayOfWeek,
   getEffectiveSessionsForDate,
   parseISODate,
@@ -125,6 +126,9 @@ export function CalendarView({
   >('none');
   const [importDraftRows, setImportDraftRows] = useState<DraftCalendarRow[]>([]);
   const [importingEvents, setImportingEvents] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
 
   // Academic Event modal state
   const [evTitle, setEvTitle] = useState('');
@@ -192,8 +196,9 @@ export function CalendarView({
   const navigateCursor = (dir: -1 | 1) => {
     if (viewMode === 'month') {
       const dt = parseISODate(cursorDate);
-      dt.setUTCMonth(dt.getUTCMonth() + dir);
-      const next = dt.toISOString().slice(0, 10);
+      const next = formatISODate(
+        new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + dir, 1))
+      );
       setCursorDate(next);
     } else if (viewMode === 'week') {
       setCursorDate(addDays(cursorDate, dir * 7));
@@ -243,59 +248,106 @@ export function CalendarView({
   }, [cursorDate, viewMode, weekDates, selectedDate]);
 
   const openModal = (mode: 'academic' | 'extra_class' | 'productivity') => {
+    setModalError(null);
     setEvStart(selectedDate);
     setEvEnd(selectedDate);
     setExSubjectId(subjects[0]?.id || 0);
     setModalMode(mode);
   };
 
+  const runAction = async (fn: () => Promise<void>, fallbackMsg: string) => {
+    setActionError(null);
+    try {
+      await fn();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : fallbackMsg);
+    }
+  };
+
   const submitAcademicEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!evTitle.trim()) return;
-    await onCreateAcademicEvent({
-      title: evTitle.trim(),
-      eventType: evType,
-      startDate: evStart,
-      endDate: evEnd < evStart ? evStart : evEnd,
-      affectsAttendance: evAffects,
-      substituteDayOfWeek: evType === 'special_working_day' && evSubDay !== '' ? Number(evSubDay) : null,
-      description: evDesc.trim(),
-    });
-    setEvTitle('');
-    setEvDesc('');
-    setModalMode('none');
+    if (evEnd < evStart) {
+      setModalError('End date must be on or after start date.');
+      return;
+    }
+    setModalError(null);
+    setModalBusy(true);
+    try {
+      await onCreateAcademicEvent({
+        title: evTitle.trim(),
+        eventType: evType,
+        startDate: evStart,
+        endDate: evEnd,
+        affectsAttendance: evAffects,
+        substituteDayOfWeek:
+          evType === 'special_working_day' && evSubDay !== '' ? Number(evSubDay) : null,
+        description: evDesc.trim(),
+      });
+      setEvTitle('');
+      setEvDesc('');
+      setModalMode('none');
+    } catch (err: unknown) {
+      setModalError(err instanceof Error ? err.message : 'Failed to save event.');
+    } finally {
+      setModalBusy(false);
+    }
   };
 
   const submitExtraClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!exSubjectId) return;
-    await onAddExtraClass({
-      subjectId: exSubjectId,
-      date: selectedDate,
-      startTime: exStart,
-      endTime: exEnd,
-      status: exStatus,
-      notes: exNotes.trim(),
-    });
-    setExNotes('');
-    setModalMode('none');
+    if (exEnd <= exStart) {
+      setModalError('End time must be after start time.');
+      return;
+    }
+    setModalError(null);
+    setModalBusy(true);
+    try {
+      await onAddExtraClass({
+        subjectId: exSubjectId,
+        date: selectedDate,
+        startTime: exStart,
+        endTime: exEnd,
+        status: exStatus,
+        notes: exNotes.trim(),
+      });
+      setExNotes('');
+      setModalMode('none');
+    } catch (err: unknown) {
+      setModalError(err instanceof Error ? err.message : 'Failed to add extra class.');
+    } finally {
+      setModalBusy(false);
+    }
   };
 
   const submitProductivity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prTitle.trim()) return;
-    await onCreateProductivity({
-      title: prTitle.trim(),
-      category: prCat,
-      date: selectedDate,
-      startTime: prStart,
-      endTime: prEnd,
-      completed: false,
-      priority: 'medium',
-      notes: '',
-    });
-    setPrTitle('');
-    setModalMode('none');
+    if (prEnd <= prStart) {
+      setModalError('End time must be after start time.');
+      return;
+    }
+    setModalError(null);
+    setModalBusy(true);
+    try {
+      await onCreateProductivity({
+        title: prTitle.trim(),
+        category: prCat,
+        date: selectedDate,
+        startTime: prStart,
+        endTime: prEnd,
+        completed: false,
+        priority: 'medium',
+        notes: '',
+      });
+      setPrTitle('');
+      setModalMode('none');
+    } catch (err: unknown) {
+      setModalError(err instanceof Error ? err.message : 'Failed to save productivity block.');
+    } finally {
+      setModalBusy(false);
+    }
   };
 
   return (
@@ -400,6 +452,19 @@ export function CalendarView({
           <span className="w-2.5 h-2.5 rounded-xs bg-violet-500" /> Productivity Block
         </span>
       </div>
+
+      {actionError && (
+        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-red-500 hover:text-red-700"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Calendar + Daily Inspector Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -631,7 +696,7 @@ export function CalendarView({
                       </div>
                       <button
                         type="button"
-                        onClick={() => onDeleteAcademicEvent(ev.id)}
+                        onClick={() => runAction(() => onDeleteAcademicEvent(ev.id), 'Failed to delete event.')}
                         className="p-1.5 text-rose-500 hover:text-rose-800"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -654,21 +719,27 @@ export function CalendarView({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => onMarkAttendance(s, 'attended')}
+                          onClick={() =>
+                            runAction(() => onMarkAttendance(s, 'attended'), 'Failed to mark attendance.')
+                          }
                           className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-emerald-50 text-emerald-700"
                         >
                           Attended
                         </button>
                         <button
                           type="button"
-                          onClick={() => onMarkAttendance(s, 'missed')}
+                          onClick={() =>
+                            runAction(() => onMarkAttendance(s, 'missed'), 'Failed to mark attendance.')
+                          }
                           className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-red-50 text-red-700"
                         >
                           Missed
                         </button>
                         <button
                           type="button"
-                          onClick={() => onMarkAttendance(s, 'cancelled')}
+                          onClick={() =>
+                            runAction(() => onMarkAttendance(s, 'cancelled'), 'Failed to cancel class.')
+                          }
                           className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-100 text-slate-600"
                         >
                           Cancel
@@ -689,7 +760,9 @@ export function CalendarView({
                       </div>
                       <button
                         type="button"
-                        onClick={() => onDeleteProductivity(p.id)}
+                        onClick={() =>
+                          runAction(() => onDeleteProductivity(p.id), 'Failed to delete productivity block.')
+                        }
                         className="p-1.5 text-violet-500 hover:text-violet-800"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -765,7 +838,7 @@ export function CalendarView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onDeleteAcademicEvent(ev.id)}
+                    onClick={() => runAction(() => onDeleteAcademicEvent(ev.id), 'Failed to delete event.')}
                     aria-label="Delete event"
                     className="p-1 text-rose-500 hover:text-rose-800"
                   >
@@ -802,21 +875,27 @@ export function CalendarView({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onMarkAttendance(sess, 'attended')}
+                        onClick={() =>
+                          runAction(() => onMarkAttendance(sess, 'attended'), 'Failed to mark attendance.')
+                        }
                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-emerald-700 hover:bg-emerald-50"
                       >
                         <Check className="w-3 h-3" /> Attended
                       </button>
                       <button
                         type="button"
-                        onClick={() => onMarkAttendance(sess, 'missed')}
+                        onClick={() =>
+                          runAction(() => onMarkAttendance(sess, 'missed'), 'Failed to mark attendance.')
+                        }
                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-red-700 hover:bg-red-50"
                       >
                         <X className="w-3 h-3" /> Missed
                       </button>
                       <button
                         type="button"
-                        onClick={() => onMarkAttendance(sess, 'cancelled')}
+                        onClick={() =>
+                          runAction(() => onMarkAttendance(sess, 'cancelled'), 'Failed to cancel class.')
+                        }
                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-slate-600 hover:bg-slate-100"
                       >
                         <Slash className="w-3 h-3" /> Cancel
@@ -844,7 +923,9 @@ export function CalendarView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onDeleteProductivity(p.id)}
+                    onClick={() =>
+                      runAction(() => onDeleteProductivity(p.id), 'Failed to delete productivity block.')
+                    }
                     aria-label="Delete productivity event"
                     className="p-1 text-violet-500 hover:text-violet-800"
                   >
@@ -883,6 +964,12 @@ export function CalendarView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {modalError && (
+              <div className="p-2.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+                {modalError}
+              </div>
+            )}
 
             {modalMode === 'import_calendar' && onImportAcademicEvents && (
               <div className="space-y-4">
@@ -971,7 +1058,11 @@ export function CalendarView({
                     <input
                       type="date"
                       value={evStart}
-                      onChange={(e) => setEvStart(e.target.value)}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        setEvStart(nextStart);
+                        if (evEnd < nextStart) setEvEnd(nextStart);
+                      }}
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
                     />
                   </div>
@@ -980,6 +1071,7 @@ export function CalendarView({
                     <input
                       type="date"
                       value={evEnd}
+                      min={evStart}
                       onChange={(e) => setEvEnd(e.target.value)}
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
                     />
@@ -1024,9 +1116,10 @@ export function CalendarView({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                    disabled={modalBusy}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
                   >
-                    Save Event
+                    {modalBusy ? 'Saving...' : 'Save Event'}
                   </button>
                 </div>
               </form>
@@ -1102,9 +1195,10 @@ export function CalendarView({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                    disabled={modalBusy}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
                   >
-                    Add Class
+                    {modalBusy ? 'Adding...' : 'Add Class'}
                   </button>
                 </div>
               </form>
@@ -1167,9 +1261,10 @@ export function CalendarView({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                    disabled={modalBusy}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
                   >
-                    Save Block
+                    {modalBusy ? 'Saving...' : 'Save Block'}
                   </button>
                 </div>
               </form>

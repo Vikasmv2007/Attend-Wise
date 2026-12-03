@@ -49,6 +49,8 @@ export function AttendanceView({
 }: Props) {
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
   const [showAddSubject, setShowAddSubject] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Subject form state
   const [sName, setSName] = useState('');
@@ -72,7 +74,15 @@ export function AttendanceView({
   const [slotEnd, setSlotEnd] = useState('10:00');
   const [slotRoom, setSlotRoom] = useState('');
 
+  const effectiveLogSubjId = forecasts.some((f) => f.subject.id === logSubjId)
+    ? logSubjId
+    : forecasts[0]?.subject.id || 0;
+  const effectiveSlotSubjId = forecasts.some((f) => f.subject.id === slotSubjId)
+    ? slotSubjId
+    : forecasts[0]?.subject.id || 0;
+
   const openAddSubject = () => {
+    setErrorMsg(null);
     setEditingSubject(null);
     setSName('');
     setSCode('');
@@ -85,6 +95,7 @@ export function AttendanceView({
   };
 
   const openEditSubject = (sub: Subject) => {
+    setErrorMsg(null);
     setEditingSubject(sub);
     setSName(sub.name);
     setSCode(sub.code);
@@ -99,53 +110,93 @@ export function AttendanceView({
   const handleSaveSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sName.trim()) return;
-    const conductedOffset = Math.max(0, Number(sConducted) || 0);
-    const attendedOffset = Math.min(conductedOffset, Math.max(0, Number(sAttended) || 0));
-    const payload = {
-      name: sName.trim(),
-      code: sCode.trim(),
-      instructor: sInstructor.trim(),
-      color: sColor,
-      minAttendance: sMin === '' ? null : Number(sMin),
-      conductedOffset,
-      attendedOffset,
-    };
-    if (editingSubject) {
-      await onUpdateSubject(editingSubject.id, payload);
-    } else {
-      await onCreateSubject(payload);
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      const conductedOffset = Math.max(0, Number(sConducted) || 0);
+      const attendedOffset = Math.min(conductedOffset, Math.max(0, Number(sAttended) || 0));
+      const payload = {
+        name: sName.trim(),
+        code: sCode.trim(),
+        instructor: sInstructor.trim(),
+        color: sColor,
+        minAttendance: sMin === '' ? null : Number(sMin),
+        conductedOffset,
+        attendedOffset,
+      };
+      if (editingSubject) {
+        await onUpdateSubject(editingSubject.id, payload);
+      } else {
+        await onCreateSubject(payload);
+      }
+      setShowAddSubject(false);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save subject.');
+    } finally {
+      setBusy(false);
     }
-    setShowAddSubject(false);
   };
 
   const handleQuickLog = async (e: React.FormEvent) => {
     e.preventDefault();
-    const sid = logSubjId || forecasts[0]?.subject.id;
+    const sid = effectiveLogSubjId;
     if (!sid) return;
-    await onLogAttendance({
-      subjectId: sid,
-      date: logDate,
-      startTime: '09:00',
-      endTime: '10:00',
-      status: logStatus,
-      notes: logNotes.trim(),
-    });
-    setLogNotes('');
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await onLogAttendance({
+        subjectId: sid,
+        date: logDate,
+        startTime: '09:00',
+        endTime: '10:00',
+        status: logStatus,
+        notes: logNotes.trim(),
+      });
+      setLogNotes('');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to log attendance entry.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleAddSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    const sid = slotSubjId || forecasts[0]?.subject.id;
+    const sid = effectiveSlotSubjId;
     if (!sid) return;
-    await onAddSlot({
-      subjectId: sid,
-      dayOfWeek: slotDay,
-      startTime: slotStart,
-      endTime: slotEnd,
-      room: slotRoom.trim(),
-      sessionType: 'lecture',
-    });
-    setSlotRoom('');
+    if (slotEnd <= slotStart) {
+      setErrorMsg('Timetable slot end time must be after start time.');
+      return;
+    }
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await onAddSlot({
+        subjectId: sid,
+        dayOfWeek: slotDay,
+        startTime: slotStart,
+        endTime: slotEnd,
+        room: slotRoom.trim(),
+        sessionType: 'lecture',
+      });
+      setSlotRoom('');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to add timetable slot.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runDelete = async (action: () => Promise<void>, fallbackMsg: string) => {
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await action();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : fallbackMsg);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const subjectMap = new Map(forecasts.map((f) => [f.subject.id, f.subject]));
@@ -168,6 +219,19 @@ export function AttendanceView({
           Add Subject
         </button>
       </div>
+
+      {errorMsg && (
+        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="text-red-500 hover:text-red-700"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Subject Cards Grid */}
       {forecasts.length === 0 ? (
@@ -230,9 +294,10 @@ export function AttendanceView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteSubject(f.subject.id)}
+                        disabled={busy}
+                        onClick={() => runDelete(() => onDeleteSubject(f.subject.id), 'Failed to delete subject.')}
                         aria-label={`Delete ${f.subject.name}`}
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded"
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -253,7 +318,7 @@ export function AttendanceView({
                     />
                     <div
                       className="absolute top-0 bottom-0 w-0.5 bg-slate-800/60"
-                      style={{ left: `${f.requiredPercentage}%` }}
+                      style={{ left: `${Math.min(99.5, f.requiredPercentage)}%` }}
                       title={`Minimum required: ${f.requiredPercentage}%`}
                     />
                   </div>
@@ -326,7 +391,7 @@ export function AttendanceView({
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
                 <select
-                  value={logSubjId || forecasts[0]?.subject.id}
+                  value={effectiveLogSubjId}
                   onChange={(e) => setLogSubjId(Number(e.target.value))}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
                 >
@@ -373,7 +438,8 @@ export function AttendanceView({
             </div>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              disabled={busy}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
             >
               Record Entry
             </button>
@@ -390,7 +456,7 @@ export function AttendanceView({
               <div className="col-span-2">
                 <label className="block text-[11px] text-slate-600 mb-1">Subject</label>
                 <select
-                  value={slotSubjId || forecasts[0]?.subject.id}
+                  value={effectiveSlotSubjId}
                   onChange={(e) => setSlotSubjId(Number(e.target.value))}
                   className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
                 >
@@ -435,7 +501,8 @@ export function AttendanceView({
               </div>
               <button
                 type="submit"
-                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded"
+                disabled={busy}
+                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded disabled:opacity-50"
               >
                 Add
               </button>
@@ -460,8 +527,9 @@ export function AttendanceView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onDeleteSlot(sl.id)}
-                      className="text-slate-400 hover:text-red-600 p-1"
+                      disabled={busy}
+                      onClick={() => runDelete(() => onDeleteSlot(sl.id), 'Failed to delete timetable slot.')}
+                      className="text-slate-400 hover:text-red-600 p-1 disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -520,8 +588,9 @@ export function AttendanceView({
                     <td className="py-2.5 px-4 text-right">
                       <button
                         type="button"
-                        onClick={() => onDeleteRecord(r.id)}
-                        className="p-1 text-slate-400 hover:text-red-600"
+                        disabled={busy}
+                        onClick={() => runDelete(() => onDeleteRecord(r.id), 'Failed to delete attendance entry.')}
+                        className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -651,9 +720,10 @@ export function AttendanceView({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                disabled={busy}
+                className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
               >
-                Save Subject
+                {busy ? 'Saving...' : 'Save Subject'}
               </button>
             </div>
           </form>

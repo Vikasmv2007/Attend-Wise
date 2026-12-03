@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Archive,
   Bell,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
+import { getLocalTodayISO } from '../lib/attendanceEngine.ts';
 import { requestBrowserCoordinates } from '../lib/geolocation.ts';
 import {
   LocationSettings,
@@ -67,15 +68,36 @@ export function SettingsView({
   const [locLoading, setLocLoading] = useState(false);
   const [archiveName, setArchiveName] = useState(profile.semester || 'Semester Archive');
 
+  useEffect(() => {
+    setName(profile.name);
+    setCollegeName(profile.collegeName);
+    setDepartment(profile.department);
+    setSemester(profile.semester);
+    setSection(profile.section);
+    setDefaultMinAttendance(profile.defaultMinAttendance);
+    setWorkingDays(profile.workingDays || [1, 2, 3, 4, 5]);
+    setSemesterStartDate(profile.semesterStartDate);
+    setSemesterEndDate(profile.semesterEndDate);
+    setNotifPrefs(profile.notificationPrefs);
+    setLocSettings(profile.locationSettings);
+    setArchiveName(profile.semester || 'Semester Archive');
+  }, [profile]);
+
   const toggleDay = (d: number) => {
-    setWorkingDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort()));
+    setWorkingDays((prev) =>
+      prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort((a, b) => a - b)
+    );
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
+    if (semesterStartDate && semesterEndDate && semesterEndDate < semesterStartDate) {
+      setErrorMsg('Term End date must be on or after Term Start date.');
+      return;
+    }
+    setSaving(true);
     try {
       await apiRequest('/api/profile', getToken, {
         method: 'PUT',
@@ -139,7 +161,7 @@ export function SettingsView({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `attendwise-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `attendwise-backup-${getLocalTodayISO()}.json`;
       a.click();
       URL.revokeObjectURL(url);
       setStatusMsg('Backup JSON downloaded.');
@@ -444,7 +466,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={onCheckCampusProximity}
-                disabled={!locSettings.enabled || locSettings.lat === null}
+                disabled={!locSettings.enabled || locSettings.lat === null || locSettings.lng === null}
                 className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg disabled:opacity-40"
               >
                 Check Campus Proximity Now

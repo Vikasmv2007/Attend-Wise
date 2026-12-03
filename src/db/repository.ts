@@ -129,9 +129,30 @@ export async function updateSubject(
 ) {
   if (!isDatabaseConfigured) return memUpdateSubject(userId, subjectId, data);
   try {
+    const [existing] = await db
+      .select()
+      .from(subjects)
+      .where(and(eq(subjects.id, subjectId), eq(subjects.userId, userId)))
+      .limit(1);
+    if (!existing) return null;
+
+    const nextData = { ...data };
+    const nextConducted = Math.max(
+      0,
+      Math.floor(nextData.conductedOffset ?? existing.conductedOffset ?? 0)
+    );
+    const nextAttended = Math.min(
+      nextConducted,
+      Math.max(0, Math.floor(nextData.attendedOffset ?? existing.attendedOffset ?? 0))
+    );
+    if (nextData.conductedOffset !== undefined) nextData.conductedOffset = nextConducted;
+    if (nextData.attendedOffset !== undefined || nextData.conductedOffset !== undefined) {
+      nextData.attendedOffset = nextAttended;
+    }
+
     const [row] = await db
       .update(subjects)
-      .set(data)
+      .set(nextData)
       .where(and(eq(subjects.id, subjectId), eq(subjects.userId, userId)))
       .returning();
     return row || null;
@@ -273,7 +294,7 @@ export async function deleteAcademicEvent(userId: number, eventId: number) {
 
 export async function upsertAttendanceRecord(
   userId: number,
-  data: Omit<typeof attendanceRecords.$inferInsert, 'userId'>
+  data: Omit<typeof attendanceRecords.$inferInsert, 'userId'> & { recordId?: number | null }
 ) {
   if (!isDatabaseConfigured) return memUpsertAttendanceRecord(userId, data);
   try {
@@ -283,6 +304,37 @@ export async function upsertAttendanceRecord(
       .where(and(eq(subjects.id, data.subjectId), eq(subjects.userId, userId)))
       .limit(1);
     if (!subj) return null;
+
+    const { recordId, ...insertPayload } = data;
+
+    if (recordId) {
+      const existingById = await db
+        .select()
+        .from(attendanceRecords)
+        .where(
+          and(
+            eq(attendanceRecords.id, recordId),
+            eq(attendanceRecords.userId, userId),
+            eq(attendanceRecords.subjectId, data.subjectId)
+          )
+        )
+        .limit(1);
+      if (existingById.length > 0) {
+        const [updated] = await db
+          .update(attendanceRecords)
+          .set({
+            status: data.status,
+            verificationMethod: data.verificationMethod || existingById[0].verificationMethod,
+            notes: data.notes ?? existingById[0].notes,
+            startTime: data.startTime,
+            endTime: data.endTime,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(attendanceRecords.id, recordId), eq(attendanceRecords.userId, userId)))
+          .returning();
+        return updated;
+      }
+    }
 
     if (data.slotId) {
       const existing = await db
@@ -316,7 +368,7 @@ export async function upsertAttendanceRecord(
 
     const [inserted] = await db
       .insert(attendanceRecords)
-      .values({ ...data, userId })
+      .values({ ...insertPayload, userId })
       .returning();
     return inserted;
   } catch (error) {
@@ -354,9 +406,36 @@ export async function createPlannedAbsence(
       if (!subj) return null;
     }
 
+    const activeForDate = await db
+      .select()
+      .from(plannedAbsences)
+      .where(
+        and(
+          eq(plannedAbsences.userId, userId),
+          eq(plannedAbsences.date, data.date),
+          eq(plannedAbsences.status, 'active')
+        )
+      );
+    const normSubj = data.subjectId ?? null;
+    const normSlot = data.slotId ?? null;
+    const existingActive = activeForDate.find(
+      (p) => (p.subjectId ?? null) === normSubj && (p.slotId ?? null) === normSlot
+    );
+    if (existingActive) {
+      if (data.reason && data.reason !== existingActive.reason) {
+        const [updated] = await db
+          .update(plannedAbsences)
+          .set({ reason: data.reason })
+          .where(and(eq(plannedAbsences.id, existingActive.id), eq(plannedAbsences.userId, userId)))
+          .returning();
+        return updated;
+      }
+      return existingActive;
+    }
+
     const [row] = await db
       .insert(plannedAbsences)
-      .values({ ...data, userId })
+      .values({ ...data, subjectId: normSubj, slotId: normSlot, userId })
       .returning();
     return row;
   } catch (error) {
@@ -506,7 +585,20 @@ export async function saveOnboardingSetup(
         .set({ ...payload.profile, onboardingCompleted: true, updatedAt: new Date() })
         .where(eq(users.id, userId));
 
-      // Clear existing semester subjects/slots/events if re-running initial setup cleanly
+      const oldSubjects = await tx.select().from(subjects).where(eq(subjects.userId, userId));
+      const oldSubjNameById = new Map(
+        oldSubjects.map((s) => [s.id, s.name.trim().toLowerCase()])
+      );
+      const oldRecords = await tx
+        .select()
+        .from(attendanceRecords)
+        .where(eq(attendanceRecords.userId, userId));
+      const oldAbsences = await tx
+        .select()
+        .from(plannedAbsences)
+        .where(eq(plannedAbsences.userId, userId));
+
+      // Clear existing semester subjects/slots/events if re-running setup cleanly
       await tx.delete(timetableSlots).where(eq(timetableSlots.userId, userId));
       await tx.delete(attendanceRecords).where(eq(attendanceRecords.userId, userId));
       await tx.delete(plannedAbsences).where(eq(plannedAbsences.userId, userId));
@@ -516,6 +608,8 @@ export async function saveOnboardingSetup(
       const subjectIdByName = new Map<string, number>();
 
       for (const s of payload.subjects) {
+        const conductedOffset = Math.max(0, Number(s.conductedOffset) || 0);
+        const attendedOffset = Math.min(conductedOffset, Math.max(0, Number(s.attendedOffset) || 0));
         const [inserted] = await tx
           .insert(subjects)
           .values({
@@ -525,8 +619,8 @@ export async function saveOnboardingSetup(
             instructor: s.instructor || '',
             color: s.color || '#2563EB',
             minAttendance: s.minAttendance ?? null,
-            conductedOffset: Math.max(0, Number(s.conductedOffset) || 0),
-            attendedOffset: Math.max(0, Number(s.attendedOffset) || 0),
+            conductedOffset,
+            attendedOffset,
           })
           .returning();
         subjectIdByName.set(s.name.trim().toLowerCase(), inserted.id);
@@ -561,6 +655,49 @@ export async function saveOnboardingSetup(
           room: slot.room || '',
           sessionType: slot.sessionType || 'lecture',
         });
+      }
+
+      for (const rec of oldRecords) {
+        const subjName = oldSubjNameById.get(rec.subjectId);
+        const mappedSubjId = subjName ? subjectIdByName.get(subjName) : undefined;
+        if (!mappedSubjId) continue;
+        await tx.insert(attendanceRecords).values({
+          userId,
+          subjectId: mappedSubjId,
+          slotId: null,
+          date: rec.date,
+          startTime: rec.startTime,
+          endTime: rec.endTime,
+          status: rec.status,
+          verificationMethod: rec.verificationMethod,
+          notes: rec.notes,
+        });
+      }
+
+      for (const pa of oldAbsences) {
+        if (pa.subjectId === null) {
+          await tx.insert(plannedAbsences).values({
+            userId,
+            date: pa.date,
+            subjectId: null,
+            slotId: null,
+            reason: pa.reason,
+            status: pa.status,
+          });
+        } else {
+          const subjName = oldSubjNameById.get(pa.subjectId);
+          const mappedSubjId = subjName ? subjectIdByName.get(subjName) : undefined;
+          if (mappedSubjId) {
+            await tx.insert(plannedAbsences).values({
+              userId,
+              date: pa.date,
+              subjectId: mappedSubjId,
+              slotId: null,
+              reason: pa.reason,
+              status: pa.status,
+            });
+          }
+        }
       }
 
       for (const ev of payload.academicEvents) {
