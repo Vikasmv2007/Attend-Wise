@@ -29,6 +29,12 @@ function isTimeStr(val: unknown): val is string {
   return typeof val === 'string' && /^\d{2}:\d{2}$/.test(val);
 }
 
+function safeErrorStatus(statusCode: number): number {
+  if (statusCode === 403) return 401;
+  if (statusCode === 502 || statusCode === 503 || statusCode === 504) return 500;
+  return statusCode >= 400 && statusCode < 600 ? statusCode : 500;
+}
+
 apiRouter.get('/bootstrap', async (req: AuthRequest, res: Response) => {
   try {
     const workspace = await repo.getUserWorkspace(req.dbUser!.id);
@@ -607,7 +613,7 @@ apiRouter.post('/parse-timetable', async (req: AuthRequest, res: Response) => {
     res.json(parsed);
   } catch (error: unknown) {
     if (error instanceof GeminiServiceError) {
-      return res.status(error.statusCode).json({ error: error.message });
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
     }
     console.error('Timetable extraction error:', error);
     const msg =
@@ -633,7 +639,7 @@ apiRouter.post('/parse-calendar', async (req: AuthRequest, res: Response) => {
     res.json({ entries });
   } catch (error: unknown) {
     if (error instanceof GeminiServiceError) {
-      return res.status(error.statusCode).json({ error: error.message });
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
     }
     console.error('Calendar extraction error:', error);
     const msg =

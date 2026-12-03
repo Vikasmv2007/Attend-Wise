@@ -48,7 +48,10 @@ function normalizeMimeType(rawMime: string, filename: string): string {
 
 function parseUpstreamError(err: unknown): { code: number; message: string; transient: boolean } {
   const rawMsg = err instanceof Error ? err.message : String(err || 'Unknown error');
-  let code = 500;
+  let code =
+    err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
+      ? err.status
+      : 500;
   let message = rawMsg;
 
   const jsonStart = rawMsg.indexOf('{');
@@ -64,7 +67,8 @@ function parseUpstreamError(err: unknown): { code: number; message: string; tran
   }
 
   const lower = message.toLowerCase();
-  const is503 = code === 503 || lower.includes('unavailable') || lower.includes('high demand');
+  const is404 = code === 404 || lower.includes('not_found') || lower.includes('is not found');
+  const is503 = !is404 && (code === 503 || lower.includes('unavailable') || lower.includes('high demand'));
   const is429 = code === 429 || lower.includes('resource_exhausted') || lower.includes('rate');
   const is504 = code === 504 || lower.includes('timed out') || lower.includes('timeout');
   const is500 = code === 500 || code === 502;
@@ -257,13 +261,15 @@ async function generateStructuredResult<T>(params: {
 }): Promise<T | null> {
   const ai = getGeminiClient();
   const attempts: Array<{ model: string; useSchema: boolean; delayMs: number; timeoutMs: number }> = [
-    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 0, timeoutMs: 16000 },
-    { model: 'gemini-3.1-flash-lite', useSchema: true, delayMs: 0, timeoutMs: 12000 },
-    { model: 'gemini-3.1-flash-lite', useSchema: false, delayMs: 200, timeoutMs: 9000 },
+    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 0, timeoutMs: 18000 },
+    { model: 'gemini-3.1-flash-lite', useSchema: true, delayMs: 0, timeoutMs: 15000 },
+    { model: 'gemini-2.5-flash', useSchema: true, delayMs: 200, timeoutMs: 18000 },
+    { model: 'gemini-2.5-flash', useSchema: false, delayMs: 500, timeoutMs: 14000 },
+    { model: 'gemini-4-hydrogen', useSchema: true, delayMs: 1500, timeoutMs: 18000 },
   ];
 
   const startedAt = Date.now();
-  const maxWallMs = 30000;
+  const maxWallMs = 50000;
   let lastParsedError: { code: number; message: string; transient: boolean } | null = null;
 
   for (const step of attempts) {
@@ -310,7 +316,14 @@ async function generateStructuredResult<T>(params: {
       }
     } catch (err) {
       lastParsedError = parseUpstreamError(err);
-      if (!lastParsedError.transient) {
+      const isAuthError =
+        lastParsedError.code === 401 ||
+        lastParsedError.code === 403 ||
+        lastParsedError.message.toLowerCase().includes('api key');
+      if (isAuthError) {
+        throw new GeminiServiceError(lastParsedError.message, lastParsedError.code);
+      }
+      if (!lastParsedError.transient && step.model === 'gemini-4-hydrogen' && !step.useSchema) {
         throw new GeminiServiceError(lastParsedError.message, lastParsedError.code);
       }
     }

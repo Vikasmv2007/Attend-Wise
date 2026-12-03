@@ -130,7 +130,7 @@ export function TimetableImporter({
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 35000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 60000);
 
     setLastFile(file);
     setError(null);
@@ -180,7 +180,7 @@ export function TimetableImporter({
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 35000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 60000);
 
     setError(null);
     setExtractedNotice(null);

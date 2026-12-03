@@ -21,6 +21,10 @@ export async function apiRequest<T>(
     try {
       json = JSON.parse(text);
     } catch {
+      const trimmed = text.trimStart().toLowerCase();
+      if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+        throw new Error('Server is temporarily unavailable or restarting. Please retry in a few seconds.');
+      }
       throw new Error(res.ok ? 'Invalid server response' : text);
     }
   }
