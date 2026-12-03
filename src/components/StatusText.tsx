@@ -34,7 +34,7 @@ export function RiskLabel({ status }: { status: RiskStatus }) {
   );
 }
 
-export function formatPct(val: number | null): string {
-  if (val === null) return '—';
+export function formatPct(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   return `${val.toFixed(2)}%`;
 }

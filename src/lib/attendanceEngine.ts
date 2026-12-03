@@ -669,6 +669,178 @@ export function simulateDayAbsence(
   };
 }
 
+export interface TrackerPlanDraftItem {
+  id: string;
+  date: string;
+  subjectId: number | null;
+  slotId: number | null;
+  reason: string;
+  included: boolean;
+}
+
+export interface TrackerEntryEvaluation {
+  id: string;
+  date: string;
+  isPastDate: boolean;
+  isHoliday: boolean;
+  holidayTitle: string | null;
+  isWorkingDay: boolean;
+  affectedSessions: CalendarSessionInstance[];
+  newlyImpactedCount: number;
+  alreadyPlannedCount: number;
+}
+
+export interface TrackerSubjectImpact {
+  subjectId: number;
+  subjectName: string;
+  subjectCode: string;
+  requiredPercentage: number;
+  currentConducted: number;
+  currentAttended: number;
+  currentPercentage: number | null;
+  projectedBeforePct: number | null;
+  projectedAfterPct: number | null;
+  additionalMissedClasses: number;
+  totalPlannedAbsencesAfter: number;
+  remainingSafeSkipsAfter: number;
+  classesNeededToRecoverAfter: number | null;
+  afterProjectedStatus: RiskStatus;
+  dropsBelowRequired: boolean;
+}
+
+export interface TrackerSimulationResult {
+  entryEvaluations: Record<string, TrackerEntryEvaluation>;
+  subjectImpacts: TrackerSubjectImpact[];
+  totalAffectedClasses: number;
+  totalNewlyImpactedClasses: number;
+  atRiskSubjectsCount: number;
+  allSafe: boolean;
+}
+
+export function simulateAbsenceTrackerPlan(
+  items: TrackerPlanDraftItem[],
+  input: EngineInput
+): TrackerSimulationResult {
+  const activeItems = items.filter((item) => item.included && /^\d{4}-\d{2}-\d{2}$/.test(item.date));
+
+  const virtualPlans: PlannedAbsence[] = activeItems.map((item, idx) => ({
+    id: -1000 - idx,
+    date: item.date,
+    subjectId: item.subjectId,
+    slotId: item.slotId,
+    reason: item.reason,
+    status: 'active',
+  }));
+
+  const baselineForecasts = computeSubjectForecasts(input);
+  const afterForecasts = computeSubjectForecasts({
+    ...input,
+    plannedAbsences: [...input.plannedAbsences, ...virtualPlans],
+  });
+
+  const baselineMap = new Map(baselineForecasts.map((f) => [f.subject.id, f]));
+  const entryEvaluations: Record<string, TrackerEntryEvaluation> = {};
+
+  // Track unique upcoming session keys touched by active tracker items so totalAffectedClasses doesn't double-count overlaps
+  const uniqueTouchedSessionKeys = new Set<string>();
+  const uniqueNewlyImpactedKeys = new Set<string>();
+
+  for (const item of items) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.date)) continue;
+    const dayCtx = resolveDayScheduleContext(
+      item.date,
+      input.workingDays,
+      input.academicEvents,
+      input.semesterStartDate,
+      input.semesterEndDate
+    );
+    const allSessionsOnDay = getEffectiveSessionsForDate(item.date, input);
+    const matchingSessions = allSessionsOnDay.filter((sess) => {
+      if (sess.status !== 'upcoming' && sess.status !== 'planned_absence') return false;
+      if (item.subjectId !== null && sess.subjectId !== item.subjectId) return false;
+      if (item.slotId !== null && sess.slotId !== item.slotId) return false;
+      return true;
+    });
+
+    const isPastDate = item.date < input.referenceDate;
+    const alreadyPlannedCount = matchingSessions.filter((s) => s.isPlannedAbsent).length;
+    const newlyImpactedCount = isPastDate
+      ? 0
+      : Math.max(0, matchingSessions.length - alreadyPlannedCount);
+
+    if (item.included && !isPastDate) {
+      for (const s of matchingSessions) {
+        uniqueTouchedSessionKeys.add(s.key);
+        if (!s.isPlannedAbsent) {
+          uniqueNewlyImpactedKeys.add(s.key);
+        }
+      }
+    }
+
+    entryEvaluations[item.id] = {
+      id: item.id,
+      date: item.date,
+      isPastDate,
+      isHoliday: dayCtx.isHolidayOrExcluded,
+      holidayTitle: dayCtx.blockingEvents[0]?.title || null,
+      isWorkingDay: dayCtx.isWorkingDay,
+      affectedSessions: matchingSessions,
+      newlyImpactedCount,
+      alreadyPlannedCount,
+    };
+  }
+
+  const subjectImpacts: TrackerSubjectImpact[] = afterForecasts.map((after) => {
+    const before = baselineMap.get(after.subject.id);
+    const additionalMissedClasses = Math.max(
+      0,
+      after.plannedAbsencesCount - (before?.plannedAbsencesCount ?? 0)
+    );
+    const dropsBelowRequired =
+      after.projectedPercentage !== null &&
+      after.projectedPercentage + EPSILON < after.requiredPercentage;
+
+    const classesNeededToRecoverAfter = computeClassesNeededToRecover(
+      after.projectedAttended,
+      after.projectedConducted,
+      after.requiredPercentage
+    );
+
+    return {
+      subjectId: after.subject.id,
+      subjectName: after.subject.name,
+      subjectCode: after.subject.code,
+      requiredPercentage: after.requiredPercentage,
+      currentConducted: after.conducted,
+      currentAttended: after.attended,
+      currentPercentage: after.currentPercentage,
+      projectedBeforePct: before?.projectedPercentage ?? after.projectedPercentage,
+      projectedAfterPct: after.projectedPercentage,
+      additionalMissedClasses,
+      totalPlannedAbsencesAfter: after.plannedAbsencesCount,
+      remainingSafeSkipsAfter: after.maxAdditionalMissableSemester,
+      classesNeededToRecoverAfter,
+      afterProjectedStatus: after.projectedStatus,
+      dropsBelowRequired,
+    };
+  });
+
+  const impactedOrRelevant = subjectImpacts.filter(
+    (s) => s.additionalMissedClasses > 0 || s.dropsBelowRequired
+  );
+  const atRiskSubjectsCount = impactedOrRelevant.filter((s) => s.dropsBelowRequired).length;
+
+  return {
+    entryEvaluations,
+    subjectImpacts,
+    totalAffectedClasses: uniqueTouchedSessionKeys.size,
+    totalNewlyImpactedClasses: uniqueNewlyImpactedKeys.size,
+    atRiskSubjectsCount,
+    allSafe: atRiskSubjectsCount === 0,
+  };
+}
+
+
 export interface FreeDayCandidate {
   date: string;
   dayName: string;

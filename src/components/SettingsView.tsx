@@ -97,6 +97,13 @@ export function SettingsView({
       setErrorMsg('Term End date must be on or after Term Start date.');
       return;
     }
+    const safeDefaultMin =
+      Number.isFinite(defaultMinAttendance) && defaultMinAttendance > 0
+        ? Math.min(100, Math.max(1, defaultMinAttendance))
+        : 75;
+    const safeReminderMins = Number.isFinite(notifPrefs.reminderMinutesBefore)
+      ? Math.min(120, Math.max(5, Math.round(notifPrefs.reminderMinutesBefore)))
+      : 15;
     setSaving(true);
     try {
       await apiRequest('/api/profile', getToken, {
@@ -107,11 +114,14 @@ export function SettingsView({
           department,
           semester,
           section,
-          defaultMinAttendance,
+          defaultMinAttendance: safeDefaultMin,
           workingDays,
           semesterStartDate,
           semesterEndDate,
-          notificationPrefs: notifPrefs,
+          notificationPrefs: {
+            ...notifPrefs,
+            reminderMinutesBefore: safeReminderMins,
+          },
           locationSettings: locSettings,
         }),
       });
@@ -312,7 +322,10 @@ export function SettingsView({
                 max={100}
                 step={0.5}
                 value={defaultMinAttendance}
-                onChange={(e) => setDefaultMinAttendance(Number(e.target.value))}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setDefaultMinAttendance(Number.isFinite(val) ? val : 0);
+                }}
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
               />
             </div>
@@ -408,12 +421,14 @@ export function SettingsView({
                 type="number"
                 step="any"
                 value={locSettings.lat ?? ''}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const val = Number(raw);
                   setLocSettings({
                     ...locSettings,
-                    lat: e.target.value === '' ? null : Number(e.target.value),
-                  })
-                }
+                    lat: raw === '' || !Number.isFinite(val) ? null : val,
+                  });
+                }}
                 placeholder="e.g. 12.9237"
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
               />
@@ -424,12 +439,14 @@ export function SettingsView({
                 type="number"
                 step="any"
                 value={locSettings.lng ?? ''}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const val = Number(raw);
                   setLocSettings({
                     ...locSettings,
-                    lng: e.target.value === '' ? null : Number(e.target.value),
-                  })
-                }
+                    lng: raw === '' || !Number.isFinite(val) ? null : val,
+                  });
+                }}
                 placeholder="e.g. 77.4987"
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
               />
@@ -530,9 +547,13 @@ export function SettingsView({
               min={5}
               max={120}
               value={notifPrefs.reminderMinutesBefore}
-              onChange={(e) =>
-                setNotifPrefs({ ...notifPrefs, reminderMinutesBefore: Number(e.target.value) })
-              }
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setNotifPrefs({
+                  ...notifPrefs,
+                  reminderMinutesBefore: Number.isFinite(val) ? val : 15,
+                });
+              }}
               className="w-32 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono"
             />
           </div>
@@ -610,7 +631,7 @@ export function SettingsView({
                     </span>
                   </div>
                   <span className="font-mono font-semibold text-slate-800">
-                    {arch.overallPercentage.toFixed(2)}%
+                    {Number(arch.overallPercentage ?? 0).toFixed(2)}%
                   </span>
                 </div>
               ))}

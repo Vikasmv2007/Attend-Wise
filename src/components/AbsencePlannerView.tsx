@@ -1,11 +1,37 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, CalendarOff, CheckCircle2, Info, Trash2, XCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarOff,
+  CheckCircle2,
+  Info,
+  Loader2,
+  Plus,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { apiRequest } from '../lib/apiClient.ts';
 import {
   EngineInput,
+  getDayOfWeek,
+  simulateAbsenceTrackerPlan,
   simulateDayAbsence,
+  TrackerPlanDraftItem,
 } from '../lib/attendanceEngine.ts';
 import { PlannedAbsence, SubjectForecast } from '../types/attendwise.ts';
 import { formatPct, RiskLabel } from './StatusText.tsx';
+
+interface ParsedAbsencePlanResponse {
+  summary: string;
+  entries: Array<{
+    date: string;
+    scope: 'full_day' | 'subject';
+    subjectId: number | null;
+    subjectName: string;
+    reason: string;
+  }>;
+}
 
 interface Props {
   engineInput: EngineInput;
@@ -17,9 +43,23 @@ interface Props {
     slotId: number | null;
     reason: string;
   }) => Promise<void>;
+  onSavePlannedAbsencesBatch: (
+    entries: Array<{
+      date: string;
+      subjectId: number | null;
+      slotId: number | null;
+      reason: string;
+    }>
+  ) => Promise<void>;
   onCancelPlannedAbsence: (id: number) => Promise<void>;
   onReactivatePlannedAbsence: (id: number) => Promise<void>;
   onDeletePlannedAbsence: (id: number) => Promise<void>;
+}
+
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function makeDraftId(): string {
+  return `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export function AbsencePlannerView({
@@ -27,14 +67,35 @@ export function AbsencePlannerView({
   forecasts,
   plannedAbsences,
   onSavePlannedAbsence,
+  onSavePlannedAbsencesBatch,
   onCancelPlannedAbsence,
   onReactivatePlannedAbsence,
   onDeletePlannedAbsence,
 }: Props) {
-  const [mode, setMode] = useState<'full_day' | 'subject'>('full_day');
+  const { getToken } = useAuth();
+  const [mode, setMode] = useState<'typed' | 'full_day' | 'subject'>('typed');
+
+  // Typed Absence Tracker state
+  const [planPrompt, setPlanPrompt] = useState('');
+  const [parsingPlan, setParsingPlan] = useState(false);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [parsedSummary, setParsedSummary] = useState<string | null>(null);
+  const [draftItems, setDraftItems] = useState<TrackerPlanDraftItem[]>([]);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [showAllSubjectsInTracker, setShowAllSubjectsInTracker] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort('cancelled');
+    };
+  }, []);
+
+  // Full-Day Planner state
   const [targetDate, setTargetDate] = useState<string>(engineInput.referenceDate);
   const [dayReason, setDayReason] = useState('');
 
+  // Subject-Wise Planner state
   const [selectedSubjectId, setSelectedSubjectId] = useState<number>(
     forecasts[0]?.subject.id || 0
   );
@@ -85,19 +146,175 @@ export function AbsencePlannerView({
     };
   }, [selectedForecast, hypotheticalMisses]);
 
+  const trackerSimulation = useMemo(
+    () => simulateAbsenceTrackerPlan(draftItems, engineInput),
+    [draftItems, engineInput]
+  );
+
   const subjectMap = new Map(forecasts.map((f) => [f.subject.id, f.subject]));
+
+  const quickExamples = useMemo(() => {
+    const firstSubj = forecasts[0]?.subject.name;
+    return [
+      'Take tomorrow off for personal work',
+      'Plan 3 days full leave next Monday to Wednesday for a hackathon',
+      firstSubj
+        ? `Skip ${firstSubj} tomorrow and take this Friday off`
+        : 'Skip classes this Friday afternoon for a medical appointment',
+    ];
+  }, [forecasts]);
+
+  const handleGenerateTracker = async () => {
+    const trimmed = planPrompt.trim();
+    if (!trimmed) {
+      setParseError('Type when and why you plan to be absent first.');
+      return;
+    }
+    abortControllerRef.current?.abort('cancelled');
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 68000);
+
+    setParseError(null);
+    setSaveSuccessMsg(null);
+    setParsingPlan(true);
+
+    try {
+      const result = await apiRequest<ParsedAbsencePlanResponse>(
+        '/api/parse-absence-plan',
+        getToken,
+        {
+          method: 'POST',
+          signal: controller.signal,
+          body: JSON.stringify({
+            text: trimmed,
+            referenceDate: engineInput.referenceDate,
+          }),
+        }
+      );
+
+      setParsedSummary(result.summary || null);
+      const nextItems: TrackerPlanDraftItem[] = (result.entries || []).map((entry) => ({
+        id: makeDraftId(),
+        date: entry.date,
+        subjectId: entry.scope === 'subject' && entry.subjectId ? entry.subjectId : null,
+        slotId: null,
+        reason: entry.reason || '',
+        included: true,
+      }));
+      setDraftItems(nextItems);
+      if (nextItems.length === 0) {
+        setParseError(
+          result.summary ||
+            'No specific leave dates could be identified. Include dates like "Dec 10 to Dec 12" or "tomorrow", or add a row manually.'
+        );
+      }
+    } catch (err: unknown) {
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === 'cancelled') return;
+        setParseError(
+          'Request timed out while building your absence tracker. Please try again or add rows manually.'
+        );
+      } else {
+        setParseError(
+          err instanceof Error ? err.message : 'Unable to parse your absence plan.'
+        );
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setParsingPlan(false);
+    }
+  };
+
+  const handleAddManualDraftRow = () => {
+    setSaveSuccessMsg(null);
+    setParseError(null);
+    setDraftItems((prev) => [
+      ...prev,
+      {
+        id: makeDraftId(),
+        date: engineInput.referenceDate,
+        subjectId: null,
+        slotId: null,
+        reason: '',
+        included: true,
+      },
+    ]);
+  };
+
+  const handleUpdateDraftItem = (
+    id: string,
+    patch: Partial<TrackerPlanDraftItem>
+  ) => {
+    setSaveSuccessMsg(null);
+    setDraftItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleRemoveDraftItem = (id: string) => {
+    setSaveSuccessMsg(null);
+    setDraftItems((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const activeDraftRows = draftItems.filter(
+    (item) => item.included && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
+  );
+
+  const displayedSubjectImpacts = useMemo(() => {
+    if (showAllSubjectsInTracker) return trackerSimulation.subjectImpacts;
+    const relevant = trackerSimulation.subjectImpacts.filter(
+      (s) => s.additionalMissedClasses > 0 || s.dropsBelowRequired
+    );
+    return relevant.length > 0 ? relevant : trackerSimulation.subjectImpacts;
+  }, [trackerSimulation.subjectImpacts, showAllSubjectsInTracker]);
+
+  const handleSaveTrackerPlan = () => {
+    if (activeDraftRows.length === 0) return;
+    runAction(async () => {
+      await onSavePlannedAbsencesBatch(
+        activeDraftRows.map((item) => ({
+          date: item.date,
+          subjectId: item.subjectId,
+          slotId: item.slotId,
+          reason: item.reason.trim(),
+        }))
+      );
+      const savedCount = activeDraftRows.length;
+      setSaveSuccessMsg(
+        `Saved ${savedCount} planned absence ${savedCount === 1 ? 'entry' : 'entries'} to your Saved Planned Absences tracker.`
+      );
+    }, 'Failed to save absence tracker entries.');
+  };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Smart Absence Calculator</h1>
+          <h1 className="text-xl font-bold text-slate-900 font-display">
+            Smart Absence Calculator
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Forecast attendance impact across upcoming classes, holidays, and institutional rules before planning time off.
+            Type a leave scenario or simulate single-day and subject-wise skips before committing time off.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+          <button
+            type="button"
+            onClick={() => setMode('typed')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              mode === 'typed'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+            Type Plan &amp; Tracker
+          </button>
           <button
             type="button"
             onClick={() => setMode('full_day')}
@@ -134,6 +351,437 @@ export function AbsencePlannerView({
       {actionError && (
         <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
           {actionError}
+        </div>
+      )}
+
+      {mode === 'typed' && (
+        <div className="space-y-6">
+          {/* Prompt Input Card */}
+          <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 font-display">
+                  Type Your Absence Plan
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Describe dates, date ranges, or specific subjects you want to miss. AttendWise builds an editable absence tracker with live attendance impact.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                Today: {engineInput.referenceDate}
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              <textarea
+                rows={3}
+                value={planPrompt}
+                onChange={(e) => setPlanPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleGenerateTracker();
+                  }
+                }}
+                placeholder='e.g. "I want full-day leave from Dec 10 to Dec 12 for a hackathon" or "Skip Java Programming tomorrow morning for a dentist visit"'
+                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 resize-y"
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-500">Examples:</span>
+                {quickExamples.map((ex) => (
+                  <button
+                    key={ex}
+                    type="button"
+                    onClick={() => setPlanPrompt(ex)}
+                    className="px-2.5 py-1 text-[11px] text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 rounded-md transition-colors text-left"
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {parseError && (
+              <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-3">
+                <span>{parseError}</span>
+                <button
+                  type="button"
+                  onClick={handleGenerateTracker}
+                  disabled={parsingPlan}
+                  className="px-2.5 py-1 text-[11px] font-medium text-red-800 bg-white border border-red-200 rounded-md hover:bg-red-50 shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {saveSuccessMsg && (
+              <div className="p-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{saveSuccessMsg}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={parsingPlan || !planPrompt.trim()}
+                  onClick={handleGenerateTracker}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+                >
+                  {parsingPlan ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Building Absence Tracker...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Build Absence Tracker
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleAddManualDraftRow}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Row Manually
+                </button>
+              </div>
+
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                Ctrl / Cmd + Enter to build
+              </span>
+            </div>
+          </div>
+
+          {/* Generated Absence Tracker Workspace */}
+          {draftItems.length > 0 && (
+            <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              {/* Summary & Verdict Header */}
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-slate-100">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-slate-900 font-display">
+                    Absence Tracker Draft
+                  </h2>
+                  {parsedSummary && (
+                    <p className="text-xs text-slate-600">{parsedSummary}</p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+                  <div>
+                    <span className="text-slate-500 font-sans">Selected entries: </span>
+                    <span className="font-semibold text-slate-900">{activeDraftRows.length}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 font-sans">Classes affected: </span>
+                    <span className="font-semibold text-slate-900">
+                      {trackerSimulation.totalAffectedClasses}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Overall Safety Verdict */}
+              <div
+                className={`p-4 rounded-lg border flex items-start gap-3 text-xs ${
+                  trackerSimulation.allSafe
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50/70 border-red-200 text-red-900'
+                }`}
+              >
+                {trackerSimulation.allSafe ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+                )}
+                <div className="space-y-0.5">
+                  <div className="font-semibold">
+                    {trackerSimulation.allSafe
+                      ? 'Safe Tracker Plan: All affected subjects remain at or above required attendance.'
+                      : `Warning: This tracker plan pushes ${trackerSimulation.atRiskSubjectsCount} subject${
+                          trackerSimulation.atRiskSubjectsCount === 1 ? '' : 's'
+                        } below the required attendance threshold.`}
+                  </div>
+                  <p className="opacity-90">
+                    Uncheck, edit dates, or switch any entry from Full Day to a Specific Subject below to compare live impact before saving.
+                  </p>
+                </div>
+              </div>
+
+              {/* Editable Tracker Rows */}
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <th className="py-2.5 px-3 font-medium w-10 text-center">Use</th>
+                      <th className="py-2.5 px-3 font-medium">Date</th>
+                      <th className="py-2.5 px-3 font-medium">Scope &amp; Subject</th>
+                      <th className="py-2.5 px-3 font-medium">Reason</th>
+                      <th className="py-2.5 px-3 font-medium">Schedule Check</th>
+                      <th className="py-2.5 px-3 font-medium w-10 text-right">Remove</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {draftItems.map((item) => {
+                      const evalInfo = trackerSimulation.entryEvaluations[item.id];
+                      const weekday = /^\d{4}-\d{2}-\d{2}$/.test(item.date)
+                        ? WEEKDAY_SHORT[getDayOfWeek(item.date)]
+                        : '—';
+
+                      return (
+                        <tr
+                          key={item.id}
+                          className={item.included ? 'bg-white' : 'bg-slate-50/70 opacity-65'}
+                        >
+                          <td className="py-2.5 px-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={item.included}
+                              onChange={(e) =>
+                                handleUpdateDraftItem(item.id, { included: e.target.checked })
+                              }
+                              aria-label="Include row in absence tracker"
+                              className="w-3.5 h-3.5 accent-blue-600 rounded"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="date"
+                                value={item.date}
+                                onChange={(e) =>
+                                  handleUpdateDraftItem(item.id, { date: e.target.value })
+                                }
+                                className="px-2 py-1 border border-slate-200 rounded-md text-xs font-mono text-slate-900"
+                              />
+                              <span className="text-[11px] font-mono text-slate-500 w-7">
+                                {weekday}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={item.subjectId === null ? 'full_day' : String(item.subjectId)}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  handleUpdateDraftItem(item.id, {
+                                    subjectId: val === 'full_day' ? null : Number(val),
+                                    slotId: null,
+                                  });
+                                }}
+                                className="px-2.5 py-1 border border-slate-200 rounded-md text-xs bg-white text-slate-900 max-w-[210px]"
+                              >
+                                <option value="full_day">Full Day (All Classes)</option>
+                                {forecasts.map((f) => (
+                                  <option key={f.subject.id} value={f.subject.id}>
+                                    {f.subject.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <input
+                              type="text"
+                              value={item.reason}
+                              onChange={(e) =>
+                                handleUpdateDraftItem(item.id, { reason: e.target.value })
+                              }
+                              placeholder="Optional reason"
+                              className="w-full min-w-[140px] px-2.5 py-1 border border-slate-200 rounded-md text-xs text-slate-800"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {!evalInfo ? (
+                              <span className="text-slate-400">Invalid date</span>
+                            ) : evalInfo.isPastDate ? (
+                              <span className="text-amber-700 font-medium">
+                                Past date (does not affect upcoming forecast)
+                              </span>
+                            ) : evalInfo.isHoliday ? (
+                              <span className="text-slate-600">
+                                Holiday{evalInfo.holidayTitle ? ` (${evalInfo.holidayTitle})` : ''} · 0 classes
+                              </span>
+                            ) : evalInfo.affectedSessions.length === 0 ? (
+                              <span className="text-slate-500">
+                                {evalInfo.isWorkingDay ? '0 matching classes' : 'Non-working day · 0 classes'}
+                              </span>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <div className="font-medium text-slate-900 font-mono tabular-nums">
+                                  {evalInfo.affectedSessions.length} class
+                                  {evalInfo.affectedSessions.length === 1 ? '' : 'es'}
+                                  {evalInfo.newlyImpactedCount < evalInfo.affectedSessions.length
+                                    ? ` (${evalInfo.alreadyPlannedCount} already planned)`
+                                    : ''}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate max-w-[230px]">
+                                  {Array.from(
+                                    new Set(evalInfo.affectedSessions.map((s) => s.subjectName))
+                                  ).join(', ')}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveDraftItem(item.id)}
+                              aria-label="Remove tracker row"
+                              className="p-1 text-slate-400 hover:text-red-600"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Combined Subject Attendance Impact */}
+              {trackerSimulation.subjectImpacts.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Projected Attendance Impact Across Plan
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Cumulative semester-end projection if active tracker rows are missed.
+                      </p>
+                    </div>
+                    {trackerSimulation.subjectImpacts.length > displayedSubjectImpacts.length && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllSubjectsInTracker(true)}
+                        className="text-xs font-medium text-blue-700 hover:underline"
+                      >
+                        Show all {trackerSimulation.subjectImpacts.length} subjects
+                      </button>
+                    )}
+                    {showAllSubjectsInTracker &&
+                      trackerSimulation.subjectImpacts.some(
+                        (s) => s.additionalMissedClasses === 0 && !s.dropsBelowRequired
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllSubjectsInTracker(false)}
+                          className="text-xs font-medium text-slate-600 hover:underline"
+                        >
+                          Show affected only
+                        </button>
+                      )}
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                          <th className="py-2.5 px-4 font-medium">Subject</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Current %</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Plan Skips</th>
+                          <th className="py-2.5 px-3 font-medium text-right">
+                            Sem End (Before &rarr; With Plan)
+                          </th>
+                          <th className="py-2.5 px-3 font-medium text-right">Safe Margin</th>
+                          <th className="py-2.5 px-4 font-medium">Projected Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {displayedSubjectImpacts.map((imp) => (
+                          <tr
+                            key={imp.subjectId}
+                            className={
+                              imp.additionalMissedClasses > 0 ? 'bg-blue-50/25' : 'hover:bg-slate-50/50'
+                            }
+                          >
+                            <td className="py-3 px-4">
+                              <div className="font-semibold text-slate-900">{imp.subjectName}</div>
+                              <div className="text-[11px] text-slate-500">
+                                Req {imp.requiredPercentage}% · {imp.currentAttended}/{imp.currentConducted} attended
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono tabular-nums">
+                              {formatPct(imp.currentPercentage)}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                              {imp.additionalMissedClasses > 0 ? `+${imp.additionalMissedClasses}` : '0'}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono tabular-nums">
+                              <span className="text-slate-600">
+                                {formatPct(imp.projectedBeforePct)}
+                              </span>{' '}
+                              &rarr;{' '}
+                              <span
+                                className={`font-semibold ${
+                                  imp.dropsBelowRequired ? 'text-red-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {formatPct(imp.projectedAfterPct)}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                              {imp.dropsBelowRequired ? (
+                                <span className="text-red-700">
+                                  {imp.classesNeededToRecoverAfter !== null
+                                    ? `Need +${imp.classesNeededToRecoverAfter}`
+                                    : 'Unrecoverable'}
+                                </span>
+                              ) : (
+                                <span>{imp.remainingSafeSkipsAfter} skips left</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <RiskLabel status={imp.afterProjectedStatus} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Save Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftItems([]);
+                    setParsedSummary(null);
+                    setSaveSuccessMsg(null);
+                    setParseError(null);
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                >
+                  Clear Draft
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy || activeDraftRows.length === 0}
+                  onClick={handleSaveTrackerPlan}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+                >
+                  {busy
+                    ? 'Saving...'
+                    : `Save ${activeDraftRows.length} ${
+                        activeDraftRows.length === 1 ? 'Entry' : 'Entries'
+                      } to Absence Tracker`}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -113,14 +113,23 @@ export function AttendanceView({
     setErrorMsg(null);
     setBusy(true);
     try {
-      const conductedOffset = Math.max(0, Number(sConducted) || 0);
-      const attendedOffset = Math.min(conductedOffset, Math.max(0, Number(sAttended) || 0));
+      const conductedOffset = Number.isFinite(sConducted)
+        ? Math.max(0, Math.floor(sConducted))
+        : 0;
+      const attendedOffset = Number.isFinite(sAttended)
+        ? Math.min(conductedOffset, Math.max(0, Math.floor(sAttended)))
+        : 0;
+      const trimmedMin = sMin.trim();
+      const parsedMin = Number(trimmedMin);
       const payload = {
         name: sName.trim(),
         code: sCode.trim(),
         instructor: sInstructor.trim(),
         color: sColor,
-        minAttendance: sMin === '' ? null : Number(sMin),
+        minAttendance:
+          trimmedMin === '' || !Number.isFinite(parsedMin)
+            ? null
+            : Math.min(100, Math.max(0, parsedMin)),
         conductedOffset,
         attendedOffset,
       };
@@ -141,6 +150,10 @@ export function AttendanceView({
     e.preventDefault();
     const sid = effectiveLogSubjId;
     if (!sid) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(logDate)) {
+      setErrorMsg('Please select a valid date.');
+      return;
+    }
     setErrorMsg(null);
     setBusy(true);
     try {
@@ -665,7 +678,10 @@ export function AttendanceView({
                     type="number"
                     min={0}
                     value={sConducted}
-                    onChange={(e) => setSConducted(Number(e.target.value))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setSConducted(Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0);
+                    }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
                   />
                 </div>
@@ -678,7 +694,10 @@ export function AttendanceView({
                     min={0}
                     max={sConducted}
                     value={sAttended}
-                    onChange={(e) => setSAttended(Number(e.target.value))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setSAttended(Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0);
+                    }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
                   />
                 </div>

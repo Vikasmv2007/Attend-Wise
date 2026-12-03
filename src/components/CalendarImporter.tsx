@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest, prepareUploadPayload } from '../lib/apiClient.ts';
@@ -43,6 +43,12 @@ export function CalendarImporter({ rows, onChange }: Props) {
   const [pastedText, setPastedText] = useState('');
   const [lastFile, setLastFile] = useState<File | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort('cancelled');
+    };
+  }, []);
 
   const cancelExtraction = () => {
     abortControllerRef.current?.abort('cancelled');

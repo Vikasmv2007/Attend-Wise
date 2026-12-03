@@ -850,6 +850,13 @@ function AttendWiseShell() {
                 });
                 await fetchWorkspace();
               }}
+              onSavePlannedAbsencesBatch={async (entries) => {
+                await apiRequest('/api/planned-absences/batch', getToken, {
+                  method: 'POST',
+                  body: JSON.stringify({ entries }),
+                });
+                await fetchWorkspace();
+              }}
               onCancelPlannedAbsence={async (id) => {
                 await apiRequest(`/api/planned-absences/${id}`, getToken, {
                   method: 'PATCH',

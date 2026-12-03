@@ -3,6 +3,7 @@ import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import * as repo from '../db/repository.ts';
 import {
   GeminiServiceError,
+  parseAbsencePlanText,
   parseAcademicCalendarDocument,
   parseTimetableDocument,
 } from '../lib/gemini.ts';
@@ -55,16 +56,29 @@ apiRouter.put('/profile', async (req: AuthRequest, res: Response) => {
     if (typeof b.department === 'string') updates.department = b.department.slice(0, 120);
     if (typeof b.semester === 'string') updates.semester = b.semester.slice(0, 60);
     if (typeof b.section === 'string') updates.section = b.section.slice(0, 40);
-    if (typeof b.defaultMinAttendance === 'number') {
-      updates.defaultMinAttendance = Math.min(100, Math.max(0, b.defaultMinAttendance));
+    if (typeof b.defaultMinAttendance === 'number' && Number.isFinite(b.defaultMinAttendance)) {
+      updates.defaultMinAttendance = Math.min(100, Math.max(1, b.defaultMinAttendance));
     }
     if (Array.isArray(b.workingDays)) {
       updates.workingDays = b.workingDays
         .map(Number)
         .filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6);
     }
-    if (isISODate(b.semesterStartDate)) updates.semesterStartDate = b.semesterStartDate;
-    if (isISODate(b.semesterEndDate)) updates.semesterEndDate = b.semesterEndDate;
+    if (isISODate(b.semesterStartDate) || b.semesterStartDate === '') {
+      updates.semesterStartDate = b.semesterStartDate;
+    }
+    if (isISODate(b.semesterEndDate) || b.semesterEndDate === '') {
+      updates.semesterEndDate = b.semesterEndDate;
+    }
+    if (
+      typeof updates.semesterStartDate === 'string' &&
+      typeof updates.semesterEndDate === 'string' &&
+      updates.semesterStartDate &&
+      updates.semesterEndDate &&
+      updates.semesterEndDate < updates.semesterStartDate
+    ) {
+      return res.status(400).json({ error: 'Term end date must be on or after term start date' });
+    }
     if (typeof b.onboardingCompleted === 'boolean') {
       updates.onboardingCompleted = b.onboardingCompleted;
     }
@@ -91,6 +105,10 @@ apiRouter.post('/onboarding/complete', async (req: AuthRequest, res: Response) =
     }
 
     const p = b.profile;
+    const rawMin = Number(p.defaultMinAttendance);
+    const defaultMinAttendance =
+      Number.isFinite(rawMin) && rawMin > 0 ? Math.min(100, Math.max(1, rawMin)) : 75;
+
     await repo.saveOnboardingSetup(req.dbUser!.id, {
       profile: {
         name: String(p.name || '').slice(0, 120),
@@ -98,49 +116,70 @@ apiRouter.post('/onboarding/complete', async (req: AuthRequest, res: Response) =
         department: String(p.department || '').slice(0, 120),
         semester: String(p.semester || '').slice(0, 60),
         section: String(p.section || '').slice(0, 40),
-        defaultMinAttendance: Math.min(100, Math.max(0, Number(p.defaultMinAttendance) || 75)),
+        defaultMinAttendance,
         workingDays: Array.isArray(p.workingDays)
-          ? p.workingDays.map(Number).filter((d: number) => d >= 0 && d <= 6)
+          ? p.workingDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
           : [1, 2, 3, 4, 5],
         semesterStartDate: isISODate(p.semesterStartDate) ? p.semesterStartDate : '',
         semesterEndDate: isISODate(p.semesterEndDate) ? p.semesterEndDate : '',
       },
-      subjects: b.subjects.map((s: Record<string, unknown>) => ({
-        name: String(s.name || '').trim().slice(0, 120),
-        code: String(s.code || '').trim().slice(0, 32),
-        instructor: String(s.instructor || '').trim().slice(0, 120),
-        color: String(s.color || '#2563EB'),
-        minAttendance:
-          s.minAttendance !== null && s.minAttendance !== undefined && s.minAttendance !== ''
-            ? Math.min(100, Math.max(0, Number(s.minAttendance)))
-            : null,
-        conductedOffset: Math.max(0, Math.floor(Number(s.conductedOffset) || 0)),
-        attendedOffset: Math.max(0, Math.floor(Number(s.attendedOffset) || 0)),
-      })),
-      timetableSlots: (Array.isArray(b.timetableSlots) ? b.timetableSlots : []).map(
-        (sl: Record<string, unknown>) => ({
-          subjectName: String(sl.subjectName || '').trim(),
-          dayOfWeek: Math.min(6, Math.max(0, Number(sl.dayOfWeek) || 1)),
-          startTime: isTimeStr(sl.startTime) ? sl.startTime : '09:00',
-          endTime: isTimeStr(sl.endTime) ? sl.endTime : '10:00',
-          room: String(sl.room || '').slice(0, 60),
-          sessionType: String(sl.sessionType || 'lecture'),
-        })
-      ),
+      subjects: b.subjects
+        .filter((s: Record<string, unknown>) => String(s?.name || '').trim().length > 0)
+        .map((s: Record<string, unknown>) => {
+          const parsedMin = Number(s.minAttendance);
+          const hasMin =
+            s.minAttendance !== null &&
+            s.minAttendance !== undefined &&
+            String(s.minAttendance).trim() !== '' &&
+            Number.isFinite(parsedMin);
+          const conductedOffset = Math.max(0, Math.floor(Number(s.conductedOffset) || 0));
+          const attendedOffset = Math.min(
+            conductedOffset,
+            Math.max(0, Math.floor(Number(s.attendedOffset) || 0))
+          );
+          return {
+            name: String(s.name || '').trim().slice(0, 120),
+            code: String(s.code || '').trim().slice(0, 32),
+            instructor: String(s.instructor || '').trim().slice(0, 120),
+            color: String(s.color || '#2563EB'),
+            minAttendance: hasMin ? Math.min(100, Math.max(0, parsedMin)) : null,
+            conductedOffset,
+            attendedOffset,
+          };
+        }),
+      timetableSlots: (Array.isArray(b.timetableSlots) ? b.timetableSlots : [])
+        .filter((sl: Record<string, unknown>) => String(sl?.subjectName || '').trim().length > 0)
+        .map((sl: Record<string, unknown>) => {
+          const dow = Number(sl.dayOfWeek);
+          return {
+            subjectName: String(sl.subjectName || '').trim(),
+            dayOfWeek: Number.isInteger(dow) ? Math.min(6, Math.max(0, dow)) : 1,
+            startTime: isTimeStr(sl.startTime) ? sl.startTime : '09:00',
+            endTime: isTimeStr(sl.endTime) ? sl.endTime : '10:00',
+            room: String(sl.room || '').slice(0, 60),
+            sessionType: String(sl.sessionType || 'lecture'),
+          };
+        }),
       academicEvents: (Array.isArray(b.academicEvents) ? b.academicEvents : [])
         .filter((ev: Record<string, unknown>) => isISODate(ev.startDate))
-        .map((ev: Record<string, unknown>) => ({
-          title: String(ev.title || 'Event').slice(0, 140),
-          eventType: String(ev.eventType || 'college_holiday'),
-          startDate: String(ev.startDate),
-          endDate: isISODate(ev.endDate) ? ev.endDate : String(ev.startDate),
-          affectsAttendance: Boolean(ev.affectsAttendance ?? true),
-          substituteDayOfWeek:
-            ev.substituteDayOfWeek !== null && ev.substituteDayOfWeek !== undefined
-              ? Math.min(6, Math.max(0, Number(ev.substituteDayOfWeek)))
-              : null,
-          description: String(ev.description || '').slice(0, 400),
-        })),
+        .map((ev: Record<string, unknown>) => {
+          const startDate = String(ev.startDate);
+          const subDow = Number(ev.substituteDayOfWeek);
+          return {
+            title: String(ev.title || 'Event').slice(0, 140),
+            eventType: String(ev.eventType || 'college_holiday'),
+            startDate,
+            endDate: isISODate(ev.endDate) && ev.endDate >= startDate ? ev.endDate : startDate,
+            affectsAttendance: Boolean(ev.affectsAttendance ?? true),
+            substituteDayOfWeek:
+              ev.substituteDayOfWeek !== null &&
+              ev.substituteDayOfWeek !== undefined &&
+              Number.isInteger(subDow)
+                ? Math.min(6, Math.max(0, subDow))
+                : null,
+            description: String(ev.description || '').slice(0, 400),
+          };
+        }),
     });
 
     const workspace = await repo.getUserWorkspace(req.dbUser!.id);
@@ -163,15 +202,19 @@ apiRouter.post('/subjects', async (req: AuthRequest, res: Response) => {
       Math.max(0, Math.floor(Number(b.attendedOffset) || 0))
     );
 
+    const parsedMin = Number(b.minAttendance);
+    const hasMin =
+      b.minAttendance !== null &&
+      b.minAttendance !== undefined &&
+      String(b.minAttendance).trim() !== '' &&
+      Number.isFinite(parsedMin);
+
     const created = await repo.createSubject(req.dbUser!.id, {
       name: b.name.trim().slice(0, 120),
       code: String(b.code || '').trim().slice(0, 32),
       instructor: String(b.instructor || '').trim().slice(0, 120),
       color: String(b.color || '#2563EB'),
-      minAttendance:
-        b.minAttendance !== null && b.minAttendance !== undefined && b.minAttendance !== ''
-          ? Math.min(100, Math.max(0, Number(b.minAttendance)))
-          : null,
+      minAttendance: hasMin ? Math.min(100, Math.max(0, parsedMin)) : null,
       conductedOffset,
       attendedOffset,
     });
@@ -303,6 +346,7 @@ apiRouter.post('/calendar-events', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Title and valid startDate (YYYY-MM-DD) are required' });
     }
     const endDate = isISODate(b.endDate) && b.endDate >= b.startDate ? b.endDate : b.startDate;
+    const subDow = Number(b.substituteDayOfWeek);
     const created = await repo.createAcademicEvent(req.dbUser!.id, {
       title: b.title.trim().slice(0, 140),
       eventType: String(b.eventType || 'college_holiday'),
@@ -310,8 +354,10 @@ apiRouter.post('/calendar-events', async (req: AuthRequest, res: Response) => {
       endDate,
       affectsAttendance: Boolean(b.affectsAttendance ?? true),
       substituteDayOfWeek:
-        b.substituteDayOfWeek !== null && b.substituteDayOfWeek !== undefined
-          ? Math.min(6, Math.max(0, Number(b.substituteDayOfWeek)))
+        b.substituteDayOfWeek !== null &&
+        b.substituteDayOfWeek !== undefined &&
+        Number.isInteger(subDow)
+          ? Math.min(6, Math.max(0, subDow))
           : null,
       description: String(b.description || '').slice(0, 400),
     });
@@ -331,6 +377,7 @@ apiRouter.post('/calendar-events/batch', async (req: AuthRequest, res: Response)
         continue;
       }
       const endDate = isISODate(b.endDate) && b.endDate >= b.startDate ? b.endDate : b.startDate;
+      const subDow = Number(b.substituteDayOfWeek);
       const created = await repo.createAcademicEvent(req.dbUser!.id, {
         title: b.title.trim().slice(0, 140),
         eventType: String(b.eventType || 'college_holiday'),
@@ -338,8 +385,10 @@ apiRouter.post('/calendar-events/batch', async (req: AuthRequest, res: Response)
         endDate,
         affectsAttendance: Boolean(b.affectsAttendance ?? true),
         substituteDayOfWeek:
-          b.substituteDayOfWeek !== null && b.substituteDayOfWeek !== undefined
-            ? Math.min(6, Math.max(0, Number(b.substituteDayOfWeek)))
+          b.substituteDayOfWeek !== null &&
+          b.substituteDayOfWeek !== undefined &&
+          Number.isInteger(subDow)
+            ? Math.min(6, Math.max(0, subDow))
             : null,
         description: String(b.description || '').slice(0, 400),
       });
@@ -463,6 +512,34 @@ apiRouter.post('/planned-absences', async (req: AuthRequest, res: Response) => {
   }
 });
 
+apiRouter.post('/planned-absences/batch', async (req: AuthRequest, res: Response) => {
+  try {
+    const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    if (rawEntries.length === 0) {
+      return res.status(400).json({ error: 'At least one planned absence entry is required' });
+    }
+    const createdList = [];
+    for (const item of rawEntries.slice(0, 60)) {
+      if (!item || !isISODate(item.date)) continue;
+      const created = await repo.createPlannedAbsence(req.dbUser!.id, {
+        date: item.date,
+        subjectId: item.subjectId ? Number(item.subjectId) : null,
+        slotId: item.slotId ? Number(item.slotId) : null,
+        reason: String(item.reason || '').slice(0, 240),
+        status: 'active',
+      });
+      if (created) createdList.push(created);
+    }
+    if (createdList.length === 0) {
+      return res.status(400).json({ error: 'No valid planned absence entries were provided' });
+    }
+    res.status(201).json({ plannedAbsences: createdList });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to save planned absences';
+    res.status(500).json({ error: msg });
+  }
+});
+
 apiRouter.patch('/planned-absences/:id', async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
@@ -557,12 +634,13 @@ apiRouter.post('/archives', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Semester name is required' });
     }
     const workspace = await repo.getUserWorkspace(req.dbUser!.id);
+    const parsedPct = Number(b.overallPercentage);
     const created = await repo.createSemesterArchive(req.dbUser!.id, {
       semesterName: b.semesterName.trim().slice(0, 80),
       collegeName: workspace.profile?.collegeName || '',
       startDate: workspace.profile?.semesterStartDate || '',
       endDate: workspace.profile?.semesterEndDate || '',
-      overallPercentage: Number(b.overallPercentage) || 0,
+      overallPercentage: Number.isFinite(parsedPct) ? Math.min(100, Math.max(0, parsedPct)) : 0,
       snapshot: {
         subjects: workspace.subjects,
         attendanceRecords: workspace.attendanceRecords,
@@ -656,3 +734,45 @@ apiRouter.post('/parse-calendar', async (req: AuthRequest, res: Response) => {
     res.status(500).json({ error: msg });
   }
 });
+
+apiRouter.post('/parse-absence-plan', async (req: AuthRequest, res: Response) => {
+  try {
+    const b = req.body || {};
+    const promptText = typeof b.text === 'string' ? b.text.trim() : '';
+    if (!promptText) {
+      return res.status(400).json({ error: 'Please type your absence plan or leave dates.' });
+    }
+    if (promptText.length > 1500) {
+      return res.status(400).json({ error: 'Typed absence description must be 1500 characters or fewer.' });
+    }
+
+    const workspace = await repo.getUserWorkspace(req.dbUser!.id);
+    const referenceDate = isISODate(b.referenceDate)
+      ? b.referenceDate
+      : new Date().toISOString().slice(0, 10);
+
+    const parsed = await parseAbsencePlanText({
+      promptText,
+      referenceDate,
+      semesterStartDate: workspace.profile?.semesterStartDate || '',
+      semesterEndDate: workspace.profile?.semesterEndDate || '',
+      workingDays: workspace.profile?.workingDays || [1, 2, 3, 4, 5],
+      subjects: workspace.subjects.map((s) => ({
+        id: s.id,
+        name: s.name,
+        code: s.code,
+      })),
+    });
+
+    res.json(parsed);
+  } catch (error: unknown) {
+    if (error instanceof GeminiServiceError) {
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
+    }
+    console.error('Absence plan parsing error:', error);
+    const msg =
+      error instanceof Error ? error.message : 'Failed to parse typed absence plan';
+    res.status(500).json({ error: msg });
+  }
+});
+

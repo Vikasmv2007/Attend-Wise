@@ -99,7 +99,10 @@ export function OnboardingWizard({
           code: s.code,
           instructor: s.instructor,
           color: s.color || SUBJECT_PALETTE[0],
-          minAttendance: s.minAttendance !== null ? String(s.minAttendance) : '',
+          minAttendance:
+            s.minAttendance !== null && s.minAttendance !== undefined
+              ? String(s.minAttendance)
+              : '',
           conductedOffset: s.conductedOffset || 0,
           attendedOffset: s.attendedOffset || 0,
         }))
@@ -316,6 +319,11 @@ export function OnboardingWizard({
       ])
     ).sort();
 
+    const safeDefaultMin =
+      Number.isFinite(defaultMinAttendance) && defaultMinAttendance > 0
+        ? Math.min(100, Math.max(1, defaultMinAttendance))
+        : 75;
+
     setSaving(true);
     try {
       await apiRequest('/api/onboarding/complete', getToken, {
@@ -327,23 +335,33 @@ export function OnboardingWizard({
             department: department.trim(),
             semester: semester.trim(),
             section: section.trim(),
-            defaultMinAttendance,
+            defaultMinAttendance: safeDefaultMin,
             workingDays: effectiveWorkingDays,
             semesterStartDate,
             semesterEndDate,
           },
-          subjects: finalSubjects.map((s) => ({
-            name: s.name.trim(),
-            code: s.code.trim(),
-            instructor: s.instructor.trim(),
-            color: s.color,
-            minAttendance: s.minAttendance === '' ? null : Number(s.minAttendance),
-            conductedOffset: Math.max(0, Number(s.conductedOffset) || 0),
-            attendedOffset: Math.min(
-              Math.max(0, Number(s.conductedOffset) || 0),
-              Math.max(0, Number(s.attendedOffset) || 0)
-            ),
-          })),
+          subjects: finalSubjects.map((s) => {
+            const trimmedMin = s.minAttendance.trim();
+            const parsedMin = Number(trimmedMin);
+            const conductedOffset = Number.isFinite(s.conductedOffset)
+              ? Math.max(0, Math.floor(s.conductedOffset))
+              : 0;
+            const attendedOffset = Number.isFinite(s.attendedOffset)
+              ? Math.min(conductedOffset, Math.max(0, Math.floor(s.attendedOffset)))
+              : 0;
+            return {
+              name: s.name.trim(),
+              code: s.code.trim(),
+              instructor: s.instructor.trim(),
+              color: s.color,
+              minAttendance:
+                trimmedMin === '' || !Number.isFinite(parsedMin)
+                  ? null
+                  : Math.min(100, Math.max(0, parsedMin)),
+              conductedOffset,
+              attendedOffset,
+            };
+          }),
           timetableSlots: timetableRows
             .filter((r) => r.subjectName.trim().length > 0)
             .map((r) => ({
@@ -529,7 +547,10 @@ export function OnboardingWizard({
                     max={100}
                     step={0.5}
                     value={defaultMinAttendance}
-                    onChange={(e) => setDefaultMinAttendance(Number(e.target.value))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setDefaultMinAttendance(Number.isFinite(val) ? val : 0);
+                    }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                   />
                   <p className="text-[11px] text-slate-500 mt-1">Default institutional threshold is 75%.</p>
@@ -654,9 +675,12 @@ export function OnboardingWizard({
                         type="number"
                         min={0}
                         value={sub.conductedOffset}
-                        onChange={(e) =>
-                          updateSubject(sub.id, { conductedOffset: Number(e.target.value) })
-                        }
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          updateSubject(sub.id, {
+                            conductedOffset: Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0,
+                          });
+                        }}
                         className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
                       />
                     </div>
@@ -669,9 +693,12 @@ export function OnboardingWizard({
                         min={0}
                         max={sub.conductedOffset}
                         value={sub.attendedOffset}
-                        onChange={(e) =>
-                          updateSubject(sub.id, { attendedOffset: Number(e.target.value) })
-                        }
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          updateSubject(sub.id, {
+                            attendedOffset: Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0,
+                          });
+                        }}
                         className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
                       />
                     </div>

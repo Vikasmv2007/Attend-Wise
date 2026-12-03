@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   FileText,
@@ -71,6 +71,12 @@ export function TimetableImporter({
   const [pastedText, setPastedText] = useState('');
   const [lastFile, setLastFile] = useState<File | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort('cancelled');
+    };
+  }, []);
 
   const cancelExtraction = () => {
     abortControllerRef.current?.abort('cancelled');

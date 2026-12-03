@@ -9,6 +9,7 @@ import {
   computeSubjectForecasts,
   EngineInput,
   getEffectiveSessionsForDate,
+  simulateAbsenceTrackerPlan,
   simulateDayAbsence,
 } from '../attendanceEngine.ts';
 import { Subject, TimetableSlot } from '../../types/attendwise.ts';
@@ -296,4 +297,63 @@ test('Day absence simulation does not double-count already finalized sessions on
   assert.equal(javaImpact, undefined);
   assert.equal(sim.subjectImpacts.length, 2);
 });
+
+test('simulateAbsenceTrackerPlan computes cumulative multi-day impact, skips holidays, and respects included toggle', () => {
+  const input = makeBaseInput({
+    academicEvents: [
+      {
+        id: 10,
+        title: 'Midweek Holiday',
+        eventType: 'college_holiday',
+        startDate: '2026-12-09', // Wednesday
+        endDate: '2026-12-09',
+        affectsAttendance: true,
+        substituteDayOfWeek: null,
+        description: '',
+      },
+    ],
+  });
+
+  const sim = simulateAbsenceTrackerPlan(
+    [
+      {
+        id: 'row-mon-java',
+        date: '2026-12-07', // Monday: Java only
+        subjectId: 1,
+        slotId: null,
+        reason: 'Dentist',
+        included: true,
+      },
+      {
+        id: 'row-wed-holiday',
+        date: '2026-12-09', // Wednesday holiday: 0 classes
+        subjectId: null,
+        slotId: null,
+        reason: 'Holiday test',
+        included: true,
+      },
+      {
+        id: 'row-next-mon-full',
+        date: '2026-12-14', // Next Monday: Java + CN + OS (3 classes), unchecked
+        subjectId: null,
+        slotId: null,
+        reason: 'Unchecked draft',
+        included: false,
+      },
+    ],
+    input
+  );
+
+  assert.equal(sim.entryEvaluations['row-mon-java'].affectedSessions.length, 1);
+  assert.equal(sim.entryEvaluations['row-wed-holiday'].isHoliday, true);
+  assert.equal(sim.entryEvaluations['row-wed-holiday'].affectedSessions.length, 0);
+  // Only row-mon-java is included and non-holiday (1 Java class)
+  assert.equal(sim.totalAffectedClasses, 1);
+
+  const javaImpact = sim.subjectImpacts.find((s) => s.subjectId === 1)!;
+  assert.equal(javaImpact.additionalMissedClasses, 1);
+  const cnImpact = sim.subjectImpacts.find((s) => s.subjectId === 2)!;
+  assert.equal(cnImpact.additionalMissedClasses, 0);
+});
+
 
