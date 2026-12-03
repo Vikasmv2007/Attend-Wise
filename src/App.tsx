@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
   BarChart3,
   Bell,
   BookOpen,
@@ -13,6 +14,7 @@ import {
   Settings,
   X,
 } from 'lucide-react';
+import heroStudyImg from './assets/images/landing_study_desk_1796314211140.jpg';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { apiRequest } from './lib/apiClient.ts';
 import {
@@ -254,69 +256,192 @@ function AttendWiseShell() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-between px-6 py-10">
-        <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-lg font-bold tracking-tight text-slate-900">AttendWise</span>
-          <button
-            type="button"
-            onClick={signInWithGoogle}
-            className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
-          >
-            Sign in with Google
-          </button>
-        </header>
+      <div className="min-h-screen bg-[#F5F7FA] text-slate-900 flex flex-col">
+        {/* Top Bar Contract: Brand wordmark — 3 clean single-line nav links — 1 primary CTA */}
+        <header className="sticky top-0 z-30 bg-[#F5F7FA]/95 backdrop-blur-sm border-b border-slate-200/80">
+          <div className="max-w-6xl w-full mx-auto px-6 h-16 flex items-center justify-between gap-8">
+            <a
+              href="#top"
+              className="text-lg font-bold tracking-tight text-slate-950 font-display whitespace-nowrap shrink-0"
+            >
+              AttendWise
+            </a>
 
-        <main className="max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 items-center py-12">
-          <div className="lg:col-span-7 space-y-5">
-            <h1 className="text-4xl font-bold text-slate-900 tracking-tight leading-tight text-balance">
-              Plan your semester, protect your attendance, and organize personal projects.
-            </h1>
-            <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              AttendWise combines a Google Calendar-style timetable, subject-wise attendance tracking, mathematical absence forecasting, and a personal productivity planner built around your college academic calendar.
-            </p>
-            {authError && (
-              <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg max-w-md">
-                {authError}
-              </div>
-            )}
-            <div className="pt-2">
+            <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+              <a
+                href="#capabilities"
+                className="hover:text-slate-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Capabilities
+              </a>
+              <a
+                href="#forecasting"
+                className="hover:text-slate-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Forecasting
+              </a>
+              <a
+                href="#planner"
+                className="hover:text-slate-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Planner
+              </a>
+            </nav>
+
+            <div className="shrink-0">
               <button
                 type="button"
                 onClick={signInWithGoogle}
-                className="px-6 py-3 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+                className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Continue with Google
+                Sign in with Google
               </button>
             </div>
           </div>
+        </header>
 
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <h2 className="text-sm font-semibold text-slate-900">Core Capabilities</h2>
-            <div className="divide-y divide-slate-100 text-xs space-y-3">
-              <div className="pt-1">
-                <div className="font-semibold text-slate-800">Timetable &amp; Calendar Import</div>
-                <p className="text-slate-500 mt-0.5">
-                  Upload timetable images, PDFs, or Excel sheets and verify extracted slots before saving.
+        <main id="top" className="flex-1">
+          {/* Editorial Split Hero */}
+          <section className="max-w-6xl w-full mx-auto px-6 pt-12 pb-16 lg:pt-16 lg:pb-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+              <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+                <p className="text-xs font-medium text-blue-700">
+                  Academic Term Planning &amp; Attendance Forecasting
                 </p>
+
+                <h1 className="font-display text-[clamp(2.25rem,3.6vw,3.35rem)] font-bold text-slate-950 tracking-tight leading-[1.08] text-balance">
+                  Protect your attendance and plan your semester with mathematical clarity.
+                </h1>
+
+                <p className="text-base text-slate-600 leading-relaxed max-w-xl">
+                  AttendWise pairs your weekly college timetable and academic calendar with exact subject-wise absence calculations, holiday exclusions, and dedicated time blocks for personal projects.
+                </p>
+
+                {authError && (
+                  <div className="p-3.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg max-w-md">
+                    {authError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <button
+                    type="button"
+                    onClick={signInWithGoogle}
+                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-xs transition-colors whitespace-nowrap"
+                  >
+                    Continue with Google
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <a
+                    href="#capabilities"
+                    className="px-4 py-3 text-sm font-medium text-slate-700 hover:text-slate-950 transition-colors whitespace-nowrap"
+                  >
+                    Explore workflow
+                  </a>
+                </div>
+
+                <div className="pt-4 border-t border-slate-200/80 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                  <span>Timetable &amp; Calendar OCR</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Per-Subject 75%+ Rules</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Campus Check-In Aid</span>
+                </div>
               </div>
-              <div className="pt-3">
-                <div className="font-semibold text-slate-800">Exact Absence Forecasting</div>
-                <p className="text-slate-500 mt-0.5">
-                  Accounts for remaining scheduled classes, holidays, special working days, and custom 75%+ subject thresholds.
-                </p>
-              </div>
-              <div className="pt-3">
-                <div className="font-semibold text-slate-800">Productivity &amp; Campus Check-In</div>
-                <p className="text-slate-500 mt-0.5">
-                  Find free days for hackathons and coding alongside opt-in location-assisted class confirmation.
-                </p>
+
+              <div className="lg:col-span-6">
+                <div className="relative h-full min-h-[300px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-slate-200 bg-gradient-to-br from-slate-900 via-slate-800 to-blue-950">
+                  <img
+                    src={heroStudyImg}
+                    alt="Sunlit university study table with notebook and campus courtyard view"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent" />
+                  <div className="absolute bottom-0 inset-x-0 p-6 sm:p-7 text-white">
+                    <div className="text-xs font-mono text-slate-300">
+                      Built for university schedules
+                    </div>
+                    <p className="text-base font-display font-semibold mt-1 text-balance">
+                      From scanned timetable PDFs to exact safe-skip margins in one workspace.
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          </section>
+
+          {/* Capabilities Architecture */}
+          <section id="capabilities" className="bg-white border-y border-slate-200 py-16">
+            <div className="max-w-6xl w-full mx-auto px-6 space-y-10">
+              <div className="max-w-2xl space-y-2">
+                <h2 className="text-2xl font-bold font-display text-slate-950 tracking-tight text-balance">
+                  Designed around real college calendars and institutional rules.
+                </h2>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Every projection accounts for holidays, special working-day substitutions, cancelled lectures, and custom per-subject minimum thresholds.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch">
+                <div className="md:col-span-5 bg-[#F5F7FA] border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
+                  <div className="space-y-2">
+                    <div className="text-xs font-mono text-blue-700 font-semibold">01.</div>
+                    <h3 className="text-lg font-semibold font-display text-slate-900">
+                      Timetable &amp; Academic Calendar Extraction
+                    </h3>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      Upload timetable photos, PDFs, or Excel spreadsheets alongside your college calendar. Review and refine extracted slots, holidays, and exam windows before saving.
+                    </p>
+                  </div>
+                  <div className="pt-3 border-t border-slate-200 text-xs text-slate-500">
+                    Supports PNG, JPG, PDF, XLSX, CSV, or pasted text
+                  </div>
+                </div>
+
+                <div
+                  id="forecasting"
+                  className="md:col-span-4 bg-slate-950 text-white border border-slate-900 rounded-xl p-6 flex flex-col justify-between space-y-4"
+                >
+                  <div className="space-y-2">
+                    <div className="text-xs font-mono text-blue-300 font-semibold">02.</div>
+                    <h3 className="text-lg font-semibold font-display">
+                      Exact Absence Forecasting
+                    </h3>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Simulate taking a full day off or skipping upcoming classes. See immediate percentage shifts, semester-end standing, and exact consecutive recovery counts.
+                    </p>
+                  </div>
+                  <div className="pt-3 border-t border-slate-800 text-xs text-slate-400">
+                    Planned absences never mutate actual attendance logs
+                  </div>
+                </div>
+
+                <div
+                  id="planner"
+                  className="md:col-span-3 bg-[#F5F7FA] border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4"
+                >
+                  <div className="space-y-2">
+                    <div className="text-xs font-mono text-blue-700 font-semibold">03.</div>
+                    <h3 className="text-lg font-semibold font-display text-slate-900">
+                      Focus &amp; Check-In
+                    </h3>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      Spot free days for coding and hackathons while using opt-in campus proximity prompts during class hours.
+                    </p>
+                  </div>
+                  <div className="pt-3 border-t border-slate-200 text-xs text-slate-500">
+                    21-day free-day explorer
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
         </main>
 
-        <footer className="max-w-5xl w-full mx-auto text-xs text-slate-500">
-          AttendWise · Smart Attendance &amp; Academic Productivity Planner
+        <footer className="max-w-6xl w-full mx-auto px-6 py-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500">
+          <span className="font-semibold text-slate-800 font-display">AttendWise</span>
+          <span>Smart Attendance Tracking &amp; Academic Productivity Planner</span>
         </footer>
       </div>
     );
@@ -380,17 +505,39 @@ function AttendWiseShell() {
     (p) => p.date >= todayDate && !p.completed
   );
 
+  const displayInitial = (workspace.profile.name || user.displayName || user.email || 'S')
+    .trim()
+    .charAt(0)
+    .toUpperCase();
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex">
+    <div className="min-h-screen bg-[#F5F7FA] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-60 bg-white border-r border-slate-200 shrink-0 sticky top-0 h-screen">
-        <div className="px-5 h-16 border-b border-slate-100 flex items-center">
-          <span className="text-lg font-bold tracking-tight text-slate-900 font-display">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-white border-r border-slate-200/90 shrink-0 sticky top-0 h-screen">
+        <div className="px-5 h-16 border-b border-slate-100 flex items-center gap-2.5">
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            className="shrink-0"
+          >
+            <rect width="24" height="24" rx="6" fill="#1D4ED8" />
+            <path
+              d="M7.5 12.5L10.5 15.5L16.5 9"
+              stroke="white"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span className="text-lg font-bold tracking-tight text-slate-950 font-display whitespace-nowrap">
             AttendWise
           </span>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -399,13 +546,13 @@ function AttendWiseShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-[13px] transition-all duration-150 whitespace-nowrap ${
                   active
                     ? 'bg-blue-50 text-blue-700 font-semibold'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-950'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-400'}`} />
                 <span>{item.label}</span>
               </button>
             );
@@ -413,16 +560,21 @@ function AttendWiseShell() {
         </nav>
 
         <div className="p-4 border-t border-slate-100 space-y-3">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-900 truncate">
-              {workspace.profile.name || user.displayName || 'Student'}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-slate-900 text-white font-display font-semibold text-xs flex items-center justify-center shrink-0">
+              {displayInitial}
             </div>
-            <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900 truncate">
+                {workspace.profile.name || user.displayName || 'Student'}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+            </div>
           </div>
           <button
             type="button"
             onClick={logout}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign Out
@@ -434,16 +586,16 @@ function AttendWiseShell() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
             onClick={() => setMobileNavOpen(false)}
           />
           <aside className="relative w-64 max-w-[80%] bg-white h-full border-r border-slate-200 flex flex-col z-10">
             <div className="px-5 h-14 border-b border-slate-100 flex items-center justify-between">
-              <span className="text-base font-bold text-slate-900">AttendWise</span>
+              <span className="text-base font-bold text-slate-950 font-display">AttendWise</span>
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
-                className="p-1 text-slate-500"
+                className="p-1.5 text-slate-500 hover:text-slate-800 rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -460,7 +612,7 @@ function AttendWiseShell() {
                       setActiveTab(item.id);
                       setMobileNavOpen(false);
                     }}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium ${
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium whitespace-nowrap ${
                       active ? 'bg-blue-50 text-blue-700 font-semibold' : 'text-slate-600'
                     }`}
                   >
@@ -486,7 +638,7 @@ function AttendWiseShell() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="h-14 lg:h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200/90 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"

@@ -155,66 +155,146 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Primary KPI Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Overall Attendance</span>
-            <RiskLabel status={overallSummary.overallStatus} />
-          </div>
-          <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
-            {formatPct(overallSummary.overallPercentage)}
-          </div>
-          <p className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
-            {overallSummary.totalAttended} / {overallSummary.totalConducted} conducted
-            {overallSummary.projectedOverallPercentage !== null
-              ? ` · Proj. ${overallSummary.projectedOverallPercentage.toFixed(1)}%`
-              : ''}
-          </p>
-        </div>
+      {/* Primary KPI Grid — Focal Attendance Gauge + 3 Structural Cards */}
+      {(() => {
+        const pct = overallSummary.overallPercentage ?? 0;
+        const radius = 24;
+        const circumference = 2 * Math.PI * radius;
+        const dashOffset = circumference - (Math.min(100, Math.max(0, pct)) / 100) * circumference;
+        const ringColor =
+          overallSummary.overallStatus === 'critical'
+            ? '#F87171'
+            : overallSummary.overallStatus === 'warning'
+            ? '#FBBF24'
+            : overallSummary.overallStatus === 'safe'
+            ? '#34D399'
+            : '#60A5FA';
+        const statusText =
+          overallSummary.overallStatus === 'critical'
+            ? 'Critical'
+            : overallSummary.overallStatus === 'warning'
+            ? 'Near Limit'
+            : overallSummary.overallStatus === 'safe'
+            ? 'On Track'
+            : 'No Data';
+        const statusColorClass =
+          overallSummary.overallStatus === 'critical'
+            ? 'text-red-300'
+            : overallSummary.overallStatus === 'warning'
+            ? 'text-amber-300'
+            : overallSummary.overallStatus === 'safe'
+            ? 'text-emerald-300'
+            : 'text-slate-300';
+        const conductedTotal = overallSummary.totalConducted;
+        const attendedRatio =
+          conductedTotal > 0 ? Math.min(100, (overallSummary.totalAttended / conductedTotal) * 100) : 0;
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <span className="text-xs font-medium text-slate-500">Classes Attended / Missed</span>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-3xl font-bold font-mono tabular-nums text-slate-900">
-              {overallSummary.totalAttended}
-            </span>
-            <span className="text-sm font-mono tabular-nums text-slate-400">
-              / {overallSummary.totalMissed} missed
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
-            {overallSummary.totalUpcoming} upcoming scheduled
-          </p>
-        </div>
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
+            {/* Focal Visual Anchor */}
+            <div className="bg-slate-950 text-white border border-slate-900 rounded-xl p-5 flex items-center justify-between gap-4 shadow-xs">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-slate-300">Overall Attendance</span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className={`text-xs font-semibold ${statusColorClass}`}>{statusText}</span>
+                </div>
+                <div className="mt-2 text-3xl font-bold font-mono tabular-nums tracking-tight">
+                  {formatPct(overallSummary.overallPercentage)}
+                </div>
+                <p className="mt-1.5 text-xs text-slate-400 font-mono tabular-nums">
+                  {overallSummary.totalAttended}/{overallSummary.totalConducted} conducted
+                  {overallSummary.projectedOverallPercentage !== null
+                    ? ` · Proj. ${overallSummary.projectedOverallPercentage.toFixed(1)}%`
+                    : ''}
+                </p>
+              </div>
+              <svg width="62" height="62" viewBox="0 0 62 62" className="shrink-0" aria-hidden="true">
+                <circle
+                  cx="31"
+                  cy="31"
+                  r={radius}
+                  fill="none"
+                  stroke="#1E293B"
+                  strokeWidth="5.5"
+                />
+                <circle
+                  cx="31"
+                  cy="31"
+                  r={radius}
+                  fill="none"
+                  stroke={ringColor}
+                  strokeWidth="5.5"
+                  strokeLinecap="round"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={overallSummary.overallPercentage === null ? circumference : dashOffset}
+                  transform="rotate(-90 31 31)"
+                  style={{ transition: 'stroke-dashoffset 250ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+                />
+              </svg>
+            </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <span className="text-xs font-medium text-slate-500">Subject Standing</span>
-          <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
-            {overallSummary.safeCount}/{forecasts.length}
-          </div>
-          <p className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
-            {overallSummary.safeCount} safe · {overallSummary.warningCount} warning ·{' '}
-            {overallSummary.criticalCount} critical
-          </p>
-        </div>
+            <div className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div>
+                <span className="text-xs font-medium text-slate-500">Classes Attended / Missed</span>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-3xl font-bold font-mono tabular-nums text-slate-950">
+                    {overallSummary.totalAttended}
+                  </span>
+                  <span className="text-sm font-mono tabular-nums text-slate-400">
+                    / {overallSummary.totalMissed} missed
+                  </span>
+                </div>
+              </div>
+              <div className="mt-3 space-y-1.5">
+                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-700 rounded-full transition-all"
+                    style={{ width: `${attendedRatio}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-500 font-mono tabular-nums">
+                  {overallSummary.totalUpcoming} upcoming scheduled
+                </p>
+              </div>
+            </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <span className="text-xs font-medium text-slate-500">Planned Absences &amp; Holidays</span>
-          <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-900">
-            {overallSummary.totalPlannedAbsences}
+            <div className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div>
+                <span className="text-xs font-medium text-slate-500">Subject Standing</span>
+                <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-950">
+                  {overallSummary.safeCount}/{forecasts.length}
+                </div>
+              </div>
+              <p className="mt-3 text-xs text-slate-600 font-mono tabular-nums">
+                <span className="text-emerald-700 font-semibold">{overallSummary.safeCount} safe</span>
+                {' · '}
+                <span className="text-amber-700 font-semibold">{overallSummary.warningCount} warn</span>
+                {' · '}
+                <span className="text-red-700 font-semibold">{overallSummary.criticalCount} risk</span>
+              </p>
+            </div>
+
+            <div className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div>
+                <span className="text-xs font-medium text-slate-500">Planned Absences &amp; Holidays</span>
+                <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-950">
+                  {overallSummary.totalPlannedAbsences}
+                </div>
+              </div>
+              <p className="mt-3 text-xs text-slate-500 font-mono tabular-nums">
+                {upcomingHolidays.length} upcoming holiday{upcomingHolidays.length === 1 ? '' : 's'}
+              </p>
+            </div>
           </div>
-          <p className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
-            {upcomingHolidays.length} upcoming holiday{upcomingHolidays.length === 1 ? '' : 's'}
-          </p>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Main 2-column Workspace Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 7 cols: Today's Schedule + Subject Breakdown */}
         <div className="lg:col-span-7 space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl">
+          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">Today&apos;s Classes</h2>
@@ -320,7 +400,7 @@ export function DashboardView({
           </div>
 
           {/* Subject-wise Attendance Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">Subject-Wise Attendance</h2>
@@ -373,8 +453,26 @@ export function DashboardView({
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                           {f.attended}/{f.conducted}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
-                          {formatPct(f.currentPercentage)}
+                        <td className="py-3 px-3 text-right">
+                          <div className="font-mono tabular-nums font-semibold text-slate-900">
+                            {formatPct(f.currentPercentage)}
+                          </div>
+                          <div className="mt-1 ml-auto w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                f.status === 'critical'
+                                  ? 'bg-red-500'
+                                  : f.status === 'warning'
+                                  ? 'bg-amber-500'
+                                  : f.status === 'safe'
+                                  ? 'bg-emerald-500'
+                                  : 'bg-slate-300'
+                              }`}
+                              style={{
+                                width: `${Math.min(100, Math.max(0, f.currentPercentage ?? 0))}%`,
+                              }}
+                            />
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                           {f.status === 'critical' ? (
@@ -403,7 +501,7 @@ export function DashboardView({
 
         {/* Right 5 cols: Alerts, Upcoming Holidays, Productivity */}
         <div className="lg:col-span-5 space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl">
+          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Smart Alerts &amp; Risks</h2>
               <span className="text-xs font-mono tabular-nums text-slate-500">
@@ -438,7 +536,7 @@ export function DashboardView({
             )}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl">
+          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Upcoming Holidays &amp; Exams</h2>
               <button
@@ -473,7 +571,7 @@ export function DashboardView({
             )}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl">
+          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Productivity Schedule</h2>
               <button

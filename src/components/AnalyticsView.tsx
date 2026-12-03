@@ -86,7 +86,7 @@ export function AnalyticsView({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Chart 1: Subject-wise Attendance Comparison */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
@@ -143,7 +143,7 @@ export function AnalyticsView({
           </div>
 
           {/* Chart 2: Actual vs Projected Semester-End Attendance */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
@@ -158,7 +158,7 @@ export function AnalyticsView({
                   <span className="w-2.5 h-2.5 rounded-xs bg-slate-800" /> Actual
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-blue-500" /> Projected
+                  <span className="w-2.5 h-2.5 rounded-xs bg-blue-700" /> Projected
                 </span>
               </div>
             </div>
@@ -198,7 +198,7 @@ export function AnalyticsView({
           </div>
 
           {/* Chart 3: Attendance Progress Over Time */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 03. Attendance Progress Over Time
@@ -219,12 +219,19 @@ export function AnalyticsView({
                   role="img"
                   aria-label="Attendance progress over time"
                 >
+                  <defs>
+                    <linearGradient id="attendwiseAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#1D4ED8" stopOpacity="0.16" />
+                      <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.01" />
+                    </linearGradient>
+                  </defs>
+
                   {[25, 50, 75, 100].map((tick) => {
                     const y = svgHeight - 24 - ((tick / 100) * (svgHeight - 40));
                     return (
                       <g key={tick}>
                         <line
-                          x1={32}
+                          x1={34}
                           y1={y}
                           x2={svgWidth - 10}
                           y2={y}
@@ -235,7 +242,7 @@ export function AnalyticsView({
                           x={0}
                           y={y + 4}
                           fontSize="10"
-                          fill="#64748B"
+                          fill={tick === defaultMinAttendance ? '#DC2626' : '#64748B'}
                           fontFamily="JetBrains Mono, monospace"
                         >
                           {tick}%
@@ -244,9 +251,24 @@ export function AnalyticsView({
                     );
                   })}
 
+                  <polygon
+                    fill="url(#attendwiseAreaGrad)"
+                    points={[
+                      `36,${svgHeight - 24}`,
+                      ...progressCurve.map((pt, i) => {
+                        const x =
+                          36 +
+                          (i / Math.max(1, progressCurve.length - 1)) * (svgWidth - 56);
+                        const y = svgHeight - 24 - (pt.pct / 100) * (svgHeight - 40);
+                        return `${x},${y}`;
+                      }),
+                      `${36 + (svgWidth - 56)},${svgHeight - 24}`,
+                    ].join(' ')}
+                  />
+
                   <polyline
                     fill="none"
-                    stroke="#2563EB"
+                    stroke="#1D4ED8"
                     strokeWidth="2.5"
                     strokeLinejoin="round"
                     strokeLinecap="round"
@@ -267,7 +289,14 @@ export function AnalyticsView({
                     const y = svgHeight - 24 - (pt.pct / 100) * (svgHeight - 40);
                     return (
                       <g key={`${pt.label}-${i}`}>
-                        <circle cx={x} cy={y} r={3.5} fill="#2563EB" />
+                        <circle
+                          cx={x}
+                          cy={y}
+                          r={3.5}
+                          fill="#FFFFFF"
+                          stroke="#1D4ED8"
+                          strokeWidth="2"
+                        />
                         {(i === 0 || i === progressCurve.length - 1) && (
                           <text
                             x={x}
@@ -289,7 +318,7 @@ export function AnalyticsView({
           </div>
 
           {/* Chart 4: Monthly Attendance Trends */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 04. Monthly Attendance Trends

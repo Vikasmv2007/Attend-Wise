@@ -353,7 +353,7 @@ export function CalendarView({
   return (
     <div className="space-y-5">
       {/* Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white border border-slate-200 rounded-xl px-5 py-3.5">
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white border border-slate-200/90 rounded-xl px-5 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -468,7 +468,7 @@ export function CalendarView({
 
       {/* Calendar + Daily Inspector Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="xl:col-span-8 bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           {viewMode === 'month' && (
             <>
               <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50">
@@ -776,7 +776,7 @@ export function CalendarView({
         </div>
 
         {/* Daily Inspector Sidebar */}
-        <div className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+        <div className="xl:col-span-4 bg-white border border-slate-200/90 rounded-xl p-5 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="border-b border-slate-100 pb-3 flex items-start justify-between gap-2">
             <div>
               <div className="text-xs text-slate-500">Selected Date</div>

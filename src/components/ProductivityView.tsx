@@ -113,7 +113,7 @@ export function ProductivityView({
       )}
 
       {/* Free Day Explorer */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
@@ -205,7 +205,7 @@ export function ProductivityView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          className="lg:col-span-5 bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
         >
           <div className="flex items-center gap-2">
             <Rocket className="w-4 h-4 text-blue-600" />
@@ -304,7 +304,7 @@ export function ProductivityView({
           </button>
         </form>
 
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="lg:col-span-7 bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <h2 className="text-base font-semibold text-slate-900">Planned Tasks &amp; Goals</h2>
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">

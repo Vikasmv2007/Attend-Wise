@@ -252,7 +252,7 @@ export function SettingsView({
 
       <form onSubmit={handleSaveSettings} className="space-y-6">
         {/* Academic Profile */}
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <h2 className="text-base font-semibold text-slate-900">Academic Profile &amp; Term Rules</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -360,7 +360,7 @@ export function SettingsView({
         </div>
 
         {/* Location-Assisted Attendance Detection */}
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="flex items-center gap-2">
               <MapPin className="w-4 h-4 text-blue-600" />
@@ -483,7 +483,7 @@ export function SettingsView({
         </div>
 
         {/* Notifications */}
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-blue-600" />
@@ -550,7 +550,7 @@ export function SettingsView({
       </form>
 
       {/* Data Export, Restore & Semester Archives */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Data Backup &amp; Semester Records</h2>
           <p className="text-xs text-slate-500 mt-0.5">

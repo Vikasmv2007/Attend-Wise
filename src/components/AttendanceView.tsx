@@ -263,7 +263,7 @@ export function AttendanceView({
             return (
               <div
                 key={f.subject.id}
-                className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4"
+                className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300/90 transition-colors"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
@@ -379,7 +379,7 @@ export function AttendanceView({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleQuickLog}
-            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+            className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
           >
             <div>
               <h2 className="text-base font-semibold text-slate-900">Log Manual Attendance Entry</h2>
@@ -445,7 +445,7 @@ export function AttendanceView({
             </button>
           </form>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div>
               <h2 className="text-base font-semibold text-slate-900">Weekly Timetable Slots</h2>
               <p className="text-xs text-slate-500">
@@ -542,7 +542,7 @@ export function AttendanceView({
       )}
 
       {/* Attendance History */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Recorded Attendance History</h2>

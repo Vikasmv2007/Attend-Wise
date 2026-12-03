@@ -138,7 +138,7 @@ export function AbsencePlannerView({
       )}
 
       {mode === 'full_day' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-slate-100">
             <div className="flex flex-wrap items-end gap-4">
               <div>
@@ -304,7 +304,7 @@ export function AbsencePlannerView({
       )}
 
       {mode === 'subject' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           {!selectedForecast ? (
             <p className="text-xs text-slate-500">Add subjects first to run subject-wise forecasts.</p>
           ) : (
@@ -453,7 +453,7 @@ export function AbsencePlannerView({
       )}
 
       {/* Saved Planned Absences List */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Saved Planned Absences</h2>
