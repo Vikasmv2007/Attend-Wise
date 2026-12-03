@@ -1,11 +1,12 @@
 {
-  "projectId": "inlaid-cocoa-gdzmz",
-  "appId": "1:321333459934:web:582cb42757feb525d33b4f",
-  "apiKey": "AIzaSyAOukLGbJEbNcGgWVM7jLpXKsFb02kuBMk",
-  "authDomain": "inlaid-cocoa-gdzmz.firebaseapp.com",
-  "storageBucket": "inlaid-cocoa-gdzmz.firebasestorage.app",
-  "messagingSenderId": "321333459934",
+  "projectId": "gen-lang-client-0714549841",
+  "appId": "1:16614607383:web:150350ebc113e1520baa52",
+  "apiKey": "AIzaSyCIE9zpxFNLarJNUJOAo44t1N6zrwdVTkc",
+  "authDomain": "gen-lang-client-0714549841.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-attendwise-d328511a-e05e-4003-9be0-0ddbc006384f",
+  "storageBucket": "gen-lang-client-0714549841.firebasestorage.app",
+  "messagingSenderId": "16614607383",
   "measurementId": "",
-  "oAuthClientId": "321333459934-6o7bft7oifv4em0rddevtmhu4egn2tum.apps.googleusercontent.com",
+  "oAuthClientId": "16614607383-mqhlterbpau9rt1u1i957ai4vj5lt8n5.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

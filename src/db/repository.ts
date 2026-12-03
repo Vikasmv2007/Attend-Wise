@@ -1,5 +1,29 @@
 import { and, asc, desc, eq } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, isDatabaseConfigured } from './index.ts';
+import {
+  memCreateAcademicEvent,
+  memCreatePlannedAbsence,
+  memCreateProductivityEvent,
+  memCreateSemesterArchive,
+  memCreateSubject,
+  memCreateTimetableSlot,
+  memDeleteAcademicEvent,
+  memDeleteAttendanceRecord,
+  memDeletePlannedAbsence,
+  memDeleteProductivityEvent,
+  memDeleteSubject,
+  memDeleteTimetableSlot,
+  memGetUserWorkspace,
+  memRestoreUserBackup,
+  memSaveOnboardingSetup,
+  memUpdateAcademicEvent,
+  memUpdatePlannedAbsenceStatus,
+  memUpdateProductivityEvent,
+  memUpdateSubject,
+  memUpdateTimetableSlot,
+  memUpdateUserProfile,
+  memUpsertAttendanceRecord,
+} from './memoryStore.ts';
 import {
   academicEvents,
   attendanceRecords,
@@ -12,6 +36,7 @@ import {
 } from './schema.ts';
 
 export async function getUserWorkspace(userId: number) {
+  if (!isDatabaseConfigured) return memGetUserWorkspace(userId);
   try {
     const [userRows, subjectRows, slotRows, eventRows, recordRows, absenceRows, prodRows, archiveRows] =
       await Promise.all([
@@ -69,6 +94,7 @@ export async function updateUserProfile(
   userId: number,
   data: Partial<typeof users.$inferInsert>
 ) {
+  if (!isDatabaseConfigured) return memUpdateUserProfile(userId, data);
   try {
     const updated = await db
       .update(users)
@@ -83,6 +109,7 @@ export async function updateUserProfile(
 }
 
 export async function createSubject(userId: number, data: Omit<typeof subjects.$inferInsert, 'userId'>) {
+  if (!isDatabaseConfigured) return memCreateSubject(userId, data);
   try {
     const [row] = await db
       .insert(subjects)
@@ -100,6 +127,7 @@ export async function updateSubject(
   subjectId: number,
   data: Partial<typeof subjects.$inferInsert>
 ) {
+  if (!isDatabaseConfigured) return memUpdateSubject(userId, subjectId, data);
   try {
     const [row] = await db
       .update(subjects)
@@ -114,6 +142,7 @@ export async function updateSubject(
 }
 
 export async function deleteSubject(userId: number, subjectId: number) {
+  if (!isDatabaseConfigured) return memDeleteSubject(userId, subjectId);
   try {
     const [row] = await db
       .delete(subjects)
@@ -130,6 +159,7 @@ export async function createTimetableSlot(
   userId: number,
   data: Omit<typeof timetableSlots.$inferInsert, 'userId'>
 ) {
+  if (!isDatabaseConfigured) return memCreateTimetableSlot(userId, data);
   try {
     // Verify subject ownership
     const [subj] = await db
@@ -155,6 +185,7 @@ export async function updateTimetableSlot(
   slotId: number,
   data: Partial<typeof timetableSlots.$inferInsert>
 ) {
+  if (!isDatabaseConfigured) return memUpdateTimetableSlot(userId, slotId, data);
   try {
     if (data.subjectId !== undefined) {
       const [subj] = await db
@@ -177,6 +208,7 @@ export async function updateTimetableSlot(
 }
 
 export async function deleteTimetableSlot(userId: number, slotId: number) {
+  if (!isDatabaseConfigured) return memDeleteTimetableSlot(userId, slotId);
   try {
     const [row] = await db
       .delete(timetableSlots)
@@ -193,6 +225,7 @@ export async function createAcademicEvent(
   userId: number,
   data: Omit<typeof academicEvents.$inferInsert, 'userId'>
 ) {
+  if (!isDatabaseConfigured) return memCreateAcademicEvent(userId, data);
   try {
     const [row] = await db
       .insert(academicEvents)
@@ -210,6 +243,7 @@ export async function updateAcademicEvent(
   eventId: number,
   data: Partial<typeof academicEvents.$inferInsert>
 ) {
+  if (!isDatabaseConfigured) return memUpdateAcademicEvent(userId, eventId, data);
   try {
     const [row] = await db
       .update(academicEvents)
@@ -224,6 +258,7 @@ export async function updateAcademicEvent(
 }
 
 export async function deleteAcademicEvent(userId: number, eventId: number) {
+  if (!isDatabaseConfigured) return memDeleteAcademicEvent(userId, eventId);
   try {
     const [row] = await db
       .delete(academicEvents)
@@ -240,6 +275,7 @@ export async function upsertAttendanceRecord(
   userId: number,
   data: Omit<typeof attendanceRecords.$inferInsert, 'userId'>
 ) {
+  if (!isDatabaseConfigured) return memUpsertAttendanceRecord(userId, data);
   try {
     const [subj] = await db
       .select()
@@ -290,6 +326,7 @@ export async function upsertAttendanceRecord(
 }
 
 export async function deleteAttendanceRecord(userId: number, recordId: number) {
+  if (!isDatabaseConfigured) return memDeleteAttendanceRecord(userId, recordId);
   try {
     const [row] = await db
       .delete(attendanceRecords)
@@ -306,6 +343,7 @@ export async function createPlannedAbsence(
   userId: number,
   data: Omit<typeof plannedAbsences.$inferInsert, 'userId'>
 ) {
+  if (!isDatabaseConfigured) return memCreatePlannedAbsence(userId, data);
   try {
     if (data.subjectId !== null && data.subjectId !== undefined) {
       const [subj] = await db
@@ -332,6 +370,7 @@ export async function updatePlannedAbsenceStatus(
   absenceId: number,
   status: 'active' | 'cancelled'
 ) {
+  if (!isDatabaseConfigured) return memUpdatePlannedAbsenceStatus(userId, absenceId, status);
   try {
     const [row] = await db
       .update(plannedAbsences)
@@ -346,6 +385,7 @@ export async function updatePlannedAbsenceStatus(
 }
 
 export async function deletePlannedAbsence(userId: number, absenceId: number) {
+  if (!isDatabaseConfigured) return memDeletePlannedAbsence(userId, absenceId);
   try {
     const [row] = await db
       .delete(plannedAbsences)
@@ -362,6 +402,7 @@ export async function createProductivityEvent(
   userId: number,
   data: Omit<typeof productivityEvents.$inferInsert, 'userId'>
 ) {
+  if (!isDatabaseConfigured) return memCreateProductivityEvent(userId, data);
   try {
     const [row] = await db
       .insert(productivityEvents)
@@ -379,6 +420,7 @@ export async function updateProductivityEvent(
   eventId: number,
   data: Partial<typeof productivityEvents.$inferInsert>
 ) {
+  if (!isDatabaseConfigured) return memUpdateProductivityEvent(userId, eventId, data);
   try {
     const [row] = await db
       .update(productivityEvents)
@@ -393,6 +435,7 @@ export async function updateProductivityEvent(
 }
 
 export async function deleteProductivityEvent(userId: number, eventId: number) {
+  if (!isDatabaseConfigured) return memDeleteProductivityEvent(userId, eventId);
   try {
     const [row] = await db
       .delete(productivityEvents)
@@ -409,6 +452,7 @@ export async function createSemesterArchive(
   userId: number,
   data: Omit<typeof semesterArchives.$inferInsert, 'userId'>
 ) {
+  if (!isDatabaseConfigured) return memCreateSemesterArchive(userId, data);
   try {
     const [row] = await db
       .insert(semesterArchives)
@@ -454,6 +498,7 @@ export async function saveOnboardingSetup(
     }>;
   }
 ) {
+  if (!isDatabaseConfigured) return memSaveOnboardingSetup(userId, payload);
   try {
     return await db.transaction(async (tx) => {
       await tx
@@ -551,6 +596,7 @@ export async function restoreUserBackup(
     productivityEvents?: Array<Record<string, unknown>>;
   }
 ) {
+  if (!isDatabaseConfigured) return memRestoreUserBackup(userId, backup);
   try {
     return await db.transaction(async (tx) => {
       if (backup.profile) {
