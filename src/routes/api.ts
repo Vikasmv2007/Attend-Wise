@@ -1,6 +1,10 @@
-import { Router, Response } from 'express';
-import { AuthRequest, requireAuth } from '../middleware/auth.ts';
+import { Request, Response, NextFunction, Router } from 'express';
+import { AuthRequest, createSignedDemoSession, requireAuth } from '../middleware/auth.ts';
 import * as repo from '../db/repository.ts';
+import {
+  DEFAULT_LOCATION_SETTINGS,
+  DEFAULT_NOTIFICATION_PREFS,
+} from '../db/schema.ts';
 import {
   GeminiServiceError,
   parseAbsencePlanText,
@@ -10,8 +14,47 @@ import {
 
 export const apiRouter = Router();
 
+function createIpRateLimiter(maxRequests: number, windowMs: number, label: string) {
+  const buckets = new Map<string, number[]>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const recent = (buckets.get(key) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({ error: `Too many ${label} requests. Please wait a moment and try again.` });
+    }
+    recent.push(now);
+    buckets.set(key, recent);
+    if (buckets.size > 5000) {
+      for (const [k, list] of buckets.entries()) {
+        if (list.length === 0 || list[list.length - 1] <= cutoff) {
+          buckets.delete(k);
+        }
+      }
+    }
+    return next();
+  };
+}
+
+const demoSessionRateLimiter = createIpRateLimiter(20, 15 * 60 * 1000, 'demo sign-in');
+const aiParseRateLimiter = createIpRateLimiter(30, 15 * 60 * 1000, 'document parsing');
+
+apiRouter.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+});
+
 apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
+});
+
+apiRouter.post('/auth/demo', demoSessionRateLimiter, (_req, res) => {
+  const session = createSignedDemoSession();
+  res.status(200).json(session);
 });
 
 apiRouter.use(requireAuth);
@@ -22,12 +65,103 @@ function parseId(raw: string | string[]): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+function parseOptionalPositiveInt(val: unknown): { valid: boolean; value: number | null } {
+  if (val === null || val === undefined || val === '') {
+    return { valid: true, value: null };
+  }
+  const n = Number(val);
+  if (!Number.isInteger(n) || n <= 0) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: n };
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 function isISODate(val: unknown): val is string {
   return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
 }
 
 function isTimeStr(val: unknown): val is string {
-  return typeof val === 'string' && /^\d{2}:\d{2}$/.test(val);
+  return typeof val === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(val);
+}
+
+function sanitizeColor(val: unknown): string {
+  const raw = typeof val === 'string' ? val.trim() : '';
+  return /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : '#2563EB';
+}
+
+function sanitizeNotificationPrefs(raw: unknown) {
+  if (!isPlainObject(raw)) return null;
+  const rawReminder = Number(raw.reminderMinutesBefore);
+  const reminderMinutesBefore = Number.isFinite(rawReminder)
+    ? Math.min(120, Math.max(1, Math.round(rawReminder)))
+    : DEFAULT_NOTIFICATION_PREFS.reminderMinutesBefore;
+  return {
+    upcomingReminders:
+      typeof raw.upcomingReminders === 'boolean'
+        ? raw.upcomingReminders
+        : DEFAULT_NOTIFICATION_PREFS.upcomingReminders,
+    attendanceConfirmation:
+      typeof raw.attendanceConfirmation === 'boolean'
+        ? raw.attendanceConfirmation
+        : DEFAULT_NOTIFICATION_PREFS.attendanceConfirmation,
+    thresholdAlerts:
+      typeof raw.thresholdAlerts === 'boolean'
+        ? raw.thresholdAlerts
+        : DEFAULT_NOTIFICATION_PREFS.thresholdAlerts,
+    plannedAbsenceWarnings:
+      typeof raw.plannedAbsenceWarnings === 'boolean'
+        ? raw.plannedAbsenceWarnings
+        : DEFAULT_NOTIFICATION_PREFS.plannedAbsenceWarnings,
+    holidayAlerts:
+      typeof raw.holidayAlerts === 'boolean'
+        ? raw.holidayAlerts
+        : DEFAULT_NOTIFICATION_PREFS.holidayAlerts,
+    examReminders:
+      typeof raw.examReminders === 'boolean'
+        ? raw.examReminders
+        : DEFAULT_NOTIFICATION_PREFS.examReminders,
+    reminderMinutesBefore,
+  };
+}
+
+function sanitizeLocationSettings(raw: unknown) {
+  if (!isPlainObject(raw)) return null;
+
+  let lat: number | null = null;
+  if (raw.lat !== null && raw.lat !== undefined && raw.lat !== '') {
+    const n = Number(raw.lat);
+    if (!Number.isFinite(n) || n < -90 || n > 90) return null;
+    lat = n;
+  }
+
+  let lng: number | null = null;
+  if (raw.lng !== null && raw.lng !== undefined && raw.lng !== '') {
+    const n = Number(raw.lng);
+    if (!Number.isFinite(n) || n < -180 || n > 180) return null;
+    lng = n;
+  }
+
+  const rawRadius = Number(raw.radiusMeters);
+  const radiusMeters = Number.isFinite(rawRadius)
+    ? Math.min(5000, Math.max(25, Math.round(rawRadius)))
+    : DEFAULT_LOCATION_SETTINGS.radiusMeters;
+
+  return {
+    enabled:
+      typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_LOCATION_SETTINGS.enabled,
+    collegeName: typeof raw.collegeName === 'string' ? raw.collegeName.trim().slice(0, 180) : '',
+    lat,
+    lng,
+    radiusMeters,
+    askOnlyDuringClass:
+      typeof raw.askOnlyDuringClass === 'boolean'
+        ? raw.askOnlyDuringClass
+        : DEFAULT_LOCATION_SETTINGS.askOnlyDuringClass,
+  };
 }
 
 function safeErrorStatus(statusCode: number): number {
@@ -41,14 +175,14 @@ apiRouter.get('/bootstrap', async (req: AuthRequest, res: Response) => {
     const workspace = await repo.getUserWorkspace(req.dbUser!.id);
     res.json(workspace);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to load workspace';
-    res.status(500).json({ error: msg });
+    console.error('Bootstrap error:', error);
+    res.status(500).json({ error: 'Failed to load workspace' });
   }
 });
 
 apiRouter.put('/profile', async (req: AuthRequest, res: Response) => {
   try {
-    const b = req.body || {};
+    const b = isPlainObject(req.body) ? req.body : {};
     const updates: Record<string, unknown> = {};
 
     if (typeof b.name === 'string') updates.name = b.name.slice(0, 120);
@@ -60,9 +194,13 @@ apiRouter.put('/profile', async (req: AuthRequest, res: Response) => {
       updates.defaultMinAttendance = Math.min(100, Math.max(1, b.defaultMinAttendance));
     }
     if (Array.isArray(b.workingDays)) {
-      updates.workingDays = b.workingDays
-        .map(Number)
-        .filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6);
+      updates.workingDays = Array.from(
+        new Set(
+          b.workingDays
+            .map(Number)
+            .filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+        )
+      );
     }
     if (isISODate(b.semesterStartDate) || b.semesterStartDate === '') {
       updates.semesterStartDate = b.semesterStartDate;
@@ -82,18 +220,26 @@ apiRouter.put('/profile', async (req: AuthRequest, res: Response) => {
     if (typeof b.onboardingCompleted === 'boolean') {
       updates.onboardingCompleted = b.onboardingCompleted;
     }
-    if (b.notificationPrefs && typeof b.notificationPrefs === 'object') {
-      updates.notificationPrefs = b.notificationPrefs;
+    if (b.notificationPrefs !== undefined) {
+      const sanitizedPrefs = sanitizeNotificationPrefs(b.notificationPrefs);
+      if (!sanitizedPrefs) {
+        return res.status(400).json({ error: 'Invalid notification preferences payload' });
+      }
+      updates.notificationPrefs = sanitizedPrefs;
     }
-    if (b.locationSettings && typeof b.locationSettings === 'object') {
-      updates.locationSettings = b.locationSettings;
+    if (b.locationSettings !== undefined) {
+      const sanitizedLocation = sanitizeLocationSettings(b.locationSettings);
+      if (!sanitizedLocation) {
+        return res.status(400).json({ error: 'Invalid campus location settings or coordinates' });
+      }
+      updates.locationSettings = sanitizedLocation;
     }
 
     const updated = await repo.updateUserProfile(req.dbUser!.id, updates);
     res.json(updated);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to update profile';
-    res.status(500).json({ error: msg });
+    console.error('Profile update error:', error);
+    res.status(500).json({ error: 'Failed to update profile' });
   }
 });
 
@@ -118,12 +264,19 @@ apiRouter.post('/onboarding/complete', async (req: AuthRequest, res: Response) =
         section: String(p.section || '').slice(0, 40),
         defaultMinAttendance,
         workingDays: Array.isArray(p.workingDays)
-          ? p.workingDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+          ? Array.from(
+              new Set(
+                p.workingDays
+                  .map(Number)
+                  .filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+              )
+            )
           : [1, 2, 3, 4, 5],
         semesterStartDate: isISODate(p.semesterStartDate) ? p.semesterStartDate : '',
         semesterEndDate: isISODate(p.semesterEndDate) ? p.semesterEndDate : '',
       },
       subjects: b.subjects
+        .slice(0, 60)
         .filter((s: Record<string, unknown>) => String(s?.name || '').trim().length > 0)
         .map((s: Record<string, unknown>) => {
           const parsedMin = Number(s.minAttendance);
@@ -141,33 +294,36 @@ apiRouter.post('/onboarding/complete', async (req: AuthRequest, res: Response) =
             name: String(s.name || '').trim().slice(0, 120),
             code: String(s.code || '').trim().slice(0, 32),
             instructor: String(s.instructor || '').trim().slice(0, 120),
-            color: String(s.color || '#2563EB'),
+            color: sanitizeColor(s.color),
             minAttendance: hasMin ? Math.min(100, Math.max(0, parsedMin)) : null,
             conductedOffset,
             attendedOffset,
           };
         }),
       timetableSlots: (Array.isArray(b.timetableSlots) ? b.timetableSlots : [])
+        .slice(0, 200)
         .filter((sl: Record<string, unknown>) => String(sl?.subjectName || '').trim().length > 0)
         .map((sl: Record<string, unknown>) => {
           const dow = Number(sl.dayOfWeek);
+          const sessType = String(sl.sessionType || 'lecture');
           return {
-            subjectName: String(sl.subjectName || '').trim(),
+            subjectName: String(sl.subjectName || '').trim().slice(0, 120),
             dayOfWeek: Number.isInteger(dow) ? Math.min(6, Math.max(0, dow)) : 1,
             startTime: isTimeStr(sl.startTime) ? sl.startTime : '09:00',
             endTime: isTimeStr(sl.endTime) ? sl.endTime : '10:00',
             room: String(sl.room || '').slice(0, 60),
-            sessionType: String(sl.sessionType || 'lecture'),
+            sessionType: ['lecture', 'lab', 'tutorial'].includes(sessType) ? sessType : 'lecture',
           };
         }),
       academicEvents: (Array.isArray(b.academicEvents) ? b.academicEvents : [])
+        .slice(0, 300)
         .filter((ev: Record<string, unknown>) => isISODate(ev.startDate))
         .map((ev: Record<string, unknown>) => {
           const startDate = String(ev.startDate);
           const subDow = Number(ev.substituteDayOfWeek);
           return {
             title: String(ev.title || 'Event').slice(0, 140),
-            eventType: String(ev.eventType || 'college_holiday'),
+            eventType: String(ev.eventType || 'college_holiday').slice(0, 40),
             startDate,
             endDate: isISODate(ev.endDate) && ev.endDate >= startDate ? ev.endDate : startDate,
             affectsAttendance: Boolean(ev.affectsAttendance ?? true),
@@ -185,8 +341,8 @@ apiRouter.post('/onboarding/complete', async (req: AuthRequest, res: Response) =
     const workspace = await repo.getUserWorkspace(req.dbUser!.id);
     res.json(workspace);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to complete onboarding';
-    res.status(500).json({ error: msg });
+    console.error('Onboarding setup error:', error);
+    res.status(500).json({ error: 'Failed to complete onboarding' });
   }
 });
 
@@ -213,15 +369,15 @@ apiRouter.post('/subjects', async (req: AuthRequest, res: Response) => {
       name: b.name.trim().slice(0, 120),
       code: String(b.code || '').trim().slice(0, 32),
       instructor: String(b.instructor || '').trim().slice(0, 120),
-      color: String(b.color || '#2563EB'),
+      color: sanitizeColor(b.color),
       minAttendance: hasMin ? Math.min(100, Math.max(0, parsedMin)) : null,
       conductedOffset,
       attendedOffset,
     });
     res.status(201).json(created);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to create subject';
-    res.status(500).json({ error: msg });
+    console.error('Create subject error:', error);
+    res.status(500).json({ error: 'Failed to create subject' });
   }
 });
 
@@ -235,7 +391,7 @@ apiRouter.put('/subjects/:id', async (req: AuthRequest, res: Response) => {
     if (typeof b.name === 'string' && b.name.trim()) updates.name = b.name.trim().slice(0, 120);
     if (typeof b.code === 'string') updates.code = b.code.trim().slice(0, 32);
     if (typeof b.instructor === 'string') updates.instructor = b.instructor.trim().slice(0, 120);
-    if (typeof b.color === 'string') updates.color = b.color;
+    if (typeof b.color === 'string') updates.color = sanitizeColor(b.color);
     if (b.minAttendance === null || b.minAttendance === '') {
       updates.minAttendance = null;
     } else if (typeof b.minAttendance === 'number' && Number.isFinite(b.minAttendance)) {
@@ -252,8 +408,8 @@ apiRouter.put('/subjects/:id', async (req: AuthRequest, res: Response) => {
     if (!updated) return res.status(404).json({ error: 'Subject not found' });
     res.json(updated);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to update subject';
-    res.status(500).json({ error: msg });
+    console.error('Update subject error:', error);
+    res.status(500).json({ error: 'Failed to update subject' });
   }
 });
 
@@ -265,8 +421,8 @@ apiRouter.delete('/subjects/:id', async (req: AuthRequest, res: Response) => {
     if (!deleted) return res.status(404).json({ error: 'Subject not found' });
     res.json({ deletedId: id });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to delete subject';
-    res.status(500).json({ error: msg });
+    console.error('Delete subject error:', error);
+    res.status(500).json({ error: 'Failed to delete subject' });
   }
 });
 
@@ -285,19 +441,20 @@ apiRouter.post('/timetable', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Valid HH:MM startTime and endTime are required' });
     }
 
+    const sessType = String(b.sessionType || 'lecture');
     const created = await repo.createTimetableSlot(req.dbUser!.id, {
       subjectId,
       dayOfWeek,
       startTime: b.startTime,
       endTime: b.endTime,
       room: String(b.room || '').slice(0, 60),
-      sessionType: String(b.sessionType || 'lecture'),
+      sessionType: ['lecture', 'lab', 'tutorial'].includes(sessType) ? sessType : 'lecture',
     });
     if (!created) return res.status(404).json({ error: 'Subject not found' });
     res.status(201).json(created);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to add timetable slot';
-    res.status(500).json({ error: msg });
+    console.error('Create timetable slot error:', error);
+    res.status(500).json({ error: 'Failed to add timetable slot' });
   }
 });
 
@@ -308,21 +465,25 @@ apiRouter.put('/timetable/:id', async (req: AuthRequest, res: Response) => {
 
     const b = req.body || {};
     const updates: Record<string, unknown> = {};
-    if (Number.isInteger(b.subjectId)) updates.subjectId = b.subjectId;
+    if (Number.isInteger(b.subjectId) && b.subjectId > 0) updates.subjectId = b.subjectId;
     if (Number.isInteger(b.dayOfWeek) && b.dayOfWeek >= 0 && b.dayOfWeek <= 6) {
       updates.dayOfWeek = b.dayOfWeek;
     }
     if (isTimeStr(b.startTime)) updates.startTime = b.startTime;
     if (isTimeStr(b.endTime)) updates.endTime = b.endTime;
     if (typeof b.room === 'string') updates.room = b.room.slice(0, 60);
-    if (typeof b.sessionType === 'string') updates.sessionType = b.sessionType;
+    if (typeof b.sessionType === 'string') {
+      updates.sessionType = ['lecture', 'lab', 'tutorial'].includes(b.sessionType)
+        ? b.sessionType
+        : 'lecture';
+    }
 
     const updated = await repo.updateTimetableSlot(req.dbUser!.id, id, updates);
     if (!updated) return res.status(404).json({ error: 'Timetable slot not found' });
     res.json(updated);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to update timetable slot';
-    res.status(500).json({ error: msg });
+    console.error('Update timetable slot error:', error);
+    res.status(500).json({ error: 'Failed to update timetable slot' });
   }
 });
 
@@ -334,8 +495,8 @@ apiRouter.delete('/timetable/:id', async (req: AuthRequest, res: Response) => {
     if (!deleted) return res.status(404).json({ error: 'Timetable slot not found' });
     res.json({ deletedId: id });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to delete timetable slot';
-    res.status(500).json({ error: msg });
+    console.error('Delete timetable slot error:', error);
+    res.status(500).json({ error: 'Failed to delete timetable slot' });
   }
 });
 
@@ -349,7 +510,7 @@ apiRouter.post('/calendar-events', async (req: AuthRequest, res: Response) => {
     const subDow = Number(b.substituteDayOfWeek);
     const created = await repo.createAcademicEvent(req.dbUser!.id, {
       title: b.title.trim().slice(0, 140),
-      eventType: String(b.eventType || 'college_holiday'),
+      eventType: String(b.eventType || 'college_holiday').slice(0, 40),
       startDate: b.startDate,
       endDate,
       affectsAttendance: Boolean(b.affectsAttendance ?? true),
@@ -363,14 +524,14 @@ apiRouter.post('/calendar-events', async (req: AuthRequest, res: Response) => {
     });
     res.status(201).json(created);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to create academic event';
-    res.status(500).json({ error: msg });
+    console.error('Create calendar event error:', error);
+    res.status(500).json({ error: 'Failed to create academic event' });
   }
 });
 
 apiRouter.post('/calendar-events/batch', async (req: AuthRequest, res: Response) => {
   try {
-    const rawEvents = Array.isArray(req.body?.events) ? req.body.events : [];
+    const rawEvents = Array.isArray(req.body?.events) ? req.body.events.slice(0, 300) : [];
     const createdList = [];
     for (const b of rawEvents) {
       if (!b || typeof b.title !== 'string' || !b.title.trim() || !isISODate(b.startDate)) {
@@ -380,7 +541,7 @@ apiRouter.post('/calendar-events/batch', async (req: AuthRequest, res: Response)
       const subDow = Number(b.substituteDayOfWeek);
       const created = await repo.createAcademicEvent(req.dbUser!.id, {
         title: b.title.trim().slice(0, 140),
-        eventType: String(b.eventType || 'college_holiday'),
+        eventType: String(b.eventType || 'college_holiday').slice(0, 40),
         startDate: b.startDate,
         endDate,
         affectsAttendance: Boolean(b.affectsAttendance ?? true),
@@ -396,8 +557,8 @@ apiRouter.post('/calendar-events/batch', async (req: AuthRequest, res: Response)
     }
     res.status(201).json({ events: createdList });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to import academic events';
-    res.status(500).json({ error: msg });
+    console.error('Batch calendar event error:', error);
+    res.status(500).json({ error: 'Failed to import academic events' });
   }
 });
 
@@ -408,7 +569,7 @@ apiRouter.put('/calendar-events/:id', async (req: AuthRequest, res: Response) =>
     const b = req.body || {};
     const updates: Record<string, unknown> = {};
     if (typeof b.title === 'string' && b.title.trim()) updates.title = b.title.trim().slice(0, 140);
-    if (typeof b.eventType === 'string') updates.eventType = b.eventType;
+    if (typeof b.eventType === 'string') updates.eventType = b.eventType.slice(0, 40);
     if (isISODate(b.startDate)) updates.startDate = b.startDate;
     if (isISODate(b.endDate)) {
       updates.endDate =
@@ -430,8 +591,8 @@ apiRouter.put('/calendar-events/:id', async (req: AuthRequest, res: Response) =>
     if (!updated) return res.status(404).json({ error: 'Event not found' });
     res.json(updated);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to update academic event';
-    res.status(500).json({ error: msg });
+    console.error('Update calendar event error:', error);
+    res.status(500).json({ error: 'Failed to update academic event' });
   }
 });
 
@@ -443,8 +604,8 @@ apiRouter.delete('/calendar-events/:id', async (req: AuthRequest, res: Response)
     if (!deleted) return res.status(404).json({ error: 'Event not found' });
     res.json({ deletedId: id });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to delete academic event';
-    res.status(500).json({ error: msg });
+    console.error('Delete calendar event error:', error);
+    res.status(500).json({ error: 'Failed to delete academic event' });
   }
 });
 
@@ -459,6 +620,14 @@ apiRouter.post('/attendance', async (req: AuthRequest, res: Response) => {
     if (!validStatuses.includes(String(b.status))) {
       return res.status(400).json({ error: 'Invalid attendance status' });
     }
+    const parsedSlotId = parseOptionalPositiveInt(b.slotId);
+    if (!parsedSlotId.valid) {
+      return res.status(400).json({ error: 'Invalid timetable slot id' });
+    }
+    const validMethods = ['manual', 'location_assisted', 'qr_ready'];
+    const verificationMethod = validMethods.includes(String(b.verificationMethod || 'manual'))
+      ? String(b.verificationMethod || 'manual')
+      : 'manual';
 
     const recordId =
       typeof b.recordId === 'number' && Number.isInteger(b.recordId) && b.recordId > 0
@@ -468,19 +637,19 @@ apiRouter.post('/attendance', async (req: AuthRequest, res: Response) => {
     const saved = await repo.upsertAttendanceRecord(req.dbUser!.id, {
       recordId,
       subjectId,
-      slotId: b.slotId ? Number(b.slotId) : null,
+      slotId: parsedSlotId.value,
       date: b.date,
       startTime: isTimeStr(b.startTime) ? b.startTime : '09:00',
       endTime: isTimeStr(b.endTime) ? b.endTime : '10:00',
       status: b.status,
-      verificationMethod: String(b.verificationMethod || 'manual'),
+      verificationMethod,
       notes: String(b.notes || '').slice(0, 300),
     });
-    if (!saved) return res.status(404).json({ error: 'Subject not found' });
+    if (!saved) return res.status(404).json({ error: 'Subject or slot not found' });
     res.json(saved);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to save attendance';
-    res.status(500).json({ error: msg });
+    console.error('Save attendance error:', error);
+    res.status(500).json({ error: 'Failed to save attendance' });
   }
 });
 
@@ -492,8 +661,8 @@ apiRouter.delete('/attendance/:id', async (req: AuthRequest, res: Response) => {
     if (!deleted) return res.status(404).json({ error: 'Attendance record not found' });
     res.json({ deletedId: id });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to delete attendance record';
-    res.status(500).json({ error: msg });
+    console.error('Delete attendance error:', error);
+    res.status(500).json({ error: 'Failed to delete attendance record' });
   }
 });
 
@@ -503,18 +672,23 @@ apiRouter.post('/planned-absences', async (req: AuthRequest, res: Response) => {
     if (!isISODate(b.date)) {
       return res.status(400).json({ error: 'Valid date (YYYY-MM-DD) is required' });
     }
+    const parsedSubjectId = parseOptionalPositiveInt(b.subjectId);
+    const parsedSlotId = parseOptionalPositiveInt(b.slotId);
+    if (!parsedSubjectId.valid || !parsedSlotId.valid) {
+      return res.status(400).json({ error: 'Invalid subjectId or slotId' });
+    }
     const created = await repo.createPlannedAbsence(req.dbUser!.id, {
       date: b.date,
-      subjectId: b.subjectId ? Number(b.subjectId) : null,
-      slotId: b.slotId ? Number(b.slotId) : null,
+      subjectId: parsedSubjectId.value,
+      slotId: parsedSlotId.value,
       reason: String(b.reason || '').slice(0, 240),
       status: 'active',
     });
-    if (!created) return res.status(404).json({ error: 'Subject not found' });
+    if (!created) return res.status(404).json({ error: 'Subject or slot not found' });
     res.status(201).json(created);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to save planned absence';
-    res.status(500).json({ error: msg });
+    console.error('Save planned absence error:', error);
+    res.status(500).json({ error: 'Failed to save planned absence' });
   }
 });
 
@@ -527,10 +701,13 @@ apiRouter.post('/planned-absences/batch', async (req: AuthRequest, res: Response
     const createdList = [];
     for (const item of rawEntries.slice(0, 60)) {
       if (!item || !isISODate(item.date)) continue;
+      const parsedSubjectId = parseOptionalPositiveInt(item.subjectId);
+      const parsedSlotId = parseOptionalPositiveInt(item.slotId);
+      if (!parsedSubjectId.valid || !parsedSlotId.valid) continue;
       const created = await repo.createPlannedAbsence(req.dbUser!.id, {
         date: item.date,
-        subjectId: item.subjectId ? Number(item.subjectId) : null,
-        slotId: item.slotId ? Number(item.slotId) : null,
+        subjectId: parsedSubjectId.value,
+        slotId: parsedSlotId.value,
         reason: String(item.reason || '').slice(0, 240),
         status: 'active',
       });
@@ -541,8 +718,8 @@ apiRouter.post('/planned-absences/batch', async (req: AuthRequest, res: Response
     }
     res.status(201).json({ plannedAbsences: createdList });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to save planned absences';
-    res.status(500).json({ error: msg });
+    console.error('Batch planned absences error:', error);
+    res.status(500).json({ error: 'Failed to save planned absences' });
   }
 });
 
@@ -555,8 +732,8 @@ apiRouter.patch('/planned-absences/:id', async (req: AuthRequest, res: Response)
     if (!updated) return res.status(404).json({ error: 'Planned absence not found' });
     res.json(updated);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to update planned absence';
-    res.status(500).json({ error: msg });
+    console.error('Update planned absence error:', error);
+    res.status(500).json({ error: 'Failed to update planned absence' });
   }
 });
 
@@ -568,8 +745,8 @@ apiRouter.delete('/planned-absences/:id', async (req: AuthRequest, res: Response
     if (!deleted) return res.status(404).json({ error: 'Planned absence not found' });
     res.json({ deletedId: id });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to delete planned absence';
-    res.status(500).json({ error: msg });
+    console.error('Delete planned absence error:', error);
+    res.status(500).json({ error: 'Failed to delete planned absence' });
   }
 });
 
@@ -581,18 +758,20 @@ apiRouter.post('/productivity', async (req: AuthRequest, res: Response) => {
     }
     const created = await repo.createProductivityEvent(req.dbUser!.id, {
       title: b.title.trim().slice(0, 140),
-      category: String(b.category || 'coding'),
+      category: String(b.category || 'coding').slice(0, 40),
       date: b.date,
       startTime: isTimeStr(b.startTime) ? b.startTime : '16:00',
       endTime: isTimeStr(b.endTime) ? b.endTime : '17:30',
       completed: Boolean(b.completed),
-      priority: String(b.priority || 'medium'),
+      priority: ['low', 'medium', 'high'].includes(String(b.priority))
+        ? String(b.priority)
+        : 'medium',
       notes: String(b.notes || '').slice(0, 400),
     });
     res.status(201).json(created);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to create productivity event';
-    res.status(500).json({ error: msg });
+    console.error('Create productivity event error:', error);
+    res.status(500).json({ error: 'Failed to create productivity event' });
   }
 });
 
@@ -603,20 +782,22 @@ apiRouter.put('/productivity/:id', async (req: AuthRequest, res: Response) => {
     const b = req.body || {};
     const updates: Record<string, unknown> = {};
     if (typeof b.title === 'string' && b.title.trim()) updates.title = b.title.trim().slice(0, 140);
-    if (typeof b.category === 'string') updates.category = b.category;
+    if (typeof b.category === 'string') updates.category = b.category.slice(0, 40);
     if (isISODate(b.date)) updates.date = b.date;
     if (isTimeStr(b.startTime)) updates.startTime = b.startTime;
     if (isTimeStr(b.endTime)) updates.endTime = b.endTime;
     if (typeof b.completed === 'boolean') updates.completed = b.completed;
-    if (typeof b.priority === 'string') updates.priority = b.priority;
+    if (typeof b.priority === 'string') {
+      updates.priority = ['low', 'medium', 'high'].includes(b.priority) ? b.priority : 'medium';
+    }
     if (typeof b.notes === 'string') updates.notes = b.notes.slice(0, 400);
 
     const updated = await repo.updateProductivityEvent(req.dbUser!.id, id, updates);
     if (!updated) return res.status(404).json({ error: 'Productivity event not found' });
     res.json(updated);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to update productivity event';
-    res.status(500).json({ error: msg });
+    console.error('Update productivity event error:', error);
+    res.status(500).json({ error: 'Failed to update productivity event' });
   }
 });
 
@@ -628,8 +809,8 @@ apiRouter.delete('/productivity/:id', async (req: AuthRequest, res: Response) =>
     if (!deleted) return res.status(404).json({ error: 'Productivity event not found' });
     res.json({ deletedId: id });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to delete productivity event';
-    res.status(500).json({ error: msg });
+    console.error('Delete productivity event error:', error);
+    res.status(500).json({ error: 'Failed to delete productivity event' });
   }
 });
 
@@ -655,8 +836,8 @@ apiRouter.post('/archives', async (req: AuthRequest, res: Response) => {
     });
     res.status(201).json(created);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to create semester archive';
-    res.status(500).json({ error: msg });
+    console.error('Create semester archive error:', error);
+    res.status(500).json({ error: 'Failed to create semester archive' });
   }
 });
 
@@ -669,27 +850,177 @@ apiRouter.get('/export', async (req: AuthRequest, res: Response) => {
       ...workspace,
     });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to export backup';
-    res.status(500).json({ error: msg });
+    console.error('Export backup error:', error);
+    res.status(500).json({ error: 'Failed to export backup' });
   }
 });
 
 apiRouter.post('/restore', async (req: AuthRequest, res: Response) => {
   try {
-    const b = req.body || {};
-    if (!b || typeof b !== 'object' || !Array.isArray(b.subjects)) {
+    const b = req.body;
+    if (!isPlainObject(b) || !Array.isArray(b.subjects)) {
       return res.status(400).json({ error: 'Invalid backup JSON file' });
     }
-    await repo.restoreUserBackup(req.dbUser!.id, b);
+
+    const sanitizedBackup = {
+      profile: isPlainObject(b.profile)
+        ? {
+            name: typeof b.profile.name === 'string' ? b.profile.name.slice(0, 120) : undefined,
+            collegeName:
+              typeof b.profile.collegeName === 'string'
+                ? b.profile.collegeName.slice(0, 180)
+                : undefined,
+            department:
+              typeof b.profile.department === 'string'
+                ? b.profile.department.slice(0, 120)
+                : undefined,
+            semester:
+              typeof b.profile.semester === 'string' ? b.profile.semester.slice(0, 60) : undefined,
+            section:
+              typeof b.profile.section === 'string' ? b.profile.section.slice(0, 40) : undefined,
+            defaultMinAttendance:
+              typeof b.profile.defaultMinAttendance === 'number' &&
+              Number.isFinite(b.profile.defaultMinAttendance)
+                ? Math.min(100, Math.max(1, b.profile.defaultMinAttendance))
+                : undefined,
+            workingDays: Array.isArray(b.profile.workingDays)
+              ? Array.from(
+                  new Set(
+                    b.profile.workingDays
+                      .map(Number)
+                      .filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+                  )
+                )
+              : undefined,
+            semesterStartDate:
+              isISODate(b.profile.semesterStartDate) || b.profile.semesterStartDate === ''
+                ? b.profile.semesterStartDate
+                : undefined,
+            semesterEndDate:
+              isISODate(b.profile.semesterEndDate) || b.profile.semesterEndDate === ''
+                ? b.profile.semesterEndDate
+                : undefined,
+            onboardingCompleted:
+              typeof b.profile.onboardingCompleted === 'boolean'
+                ? b.profile.onboardingCompleted
+                : true,
+          }
+        : undefined,
+      subjects: b.subjects
+        .slice(0, 100)
+        .filter((s): s is Record<string, unknown> => isPlainObject(s))
+        .map((s) => ({
+          id: typeof s.id === 'number' ? s.id : undefined,
+          name: String(s.name || 'Subject').trim().slice(0, 120),
+          code: String(s.code || '').trim().slice(0, 32),
+          instructor: String(s.instructor || '').trim().slice(0, 120),
+          color: sanitizeColor(s.color),
+          minAttendance:
+            typeof s.minAttendance === 'number' && Number.isFinite(s.minAttendance)
+              ? Math.min(100, Math.max(0, s.minAttendance))
+              : null,
+          conductedOffset: Math.max(0, Math.floor(Number(s.conductedOffset) || 0)),
+          attendedOffset: Math.max(0, Math.floor(Number(s.attendedOffset) || 0)),
+        })),
+      timetableSlots: (Array.isArray(b.timetableSlots) ? b.timetableSlots : [])
+        .slice(0, 300)
+        .filter((sl): sl is Record<string, unknown> => isPlainObject(sl))
+        .map((sl) => ({
+          id: typeof sl.id === 'number' ? sl.id : undefined,
+          subjectId: Number(sl.subjectId),
+          dayOfWeek: Math.min(6, Math.max(0, Math.floor(Number(sl.dayOfWeek) || 1))),
+          startTime: isTimeStr(sl.startTime) ? sl.startTime : '09:00',
+          endTime: isTimeStr(sl.endTime) ? sl.endTime : '10:00',
+          room: String(sl.room || '').slice(0, 60),
+          sessionType: ['lecture', 'lab', 'tutorial'].includes(String(sl.sessionType))
+            ? String(sl.sessionType)
+            : 'lecture',
+        })),
+      academicEvents: (Array.isArray(b.academicEvents) ? b.academicEvents : [])
+        .slice(0, 500)
+        .filter((ev): ev is Record<string, unknown> => isPlainObject(ev) && isISODate(ev.startDate))
+        .map((ev) => ({
+          title: String(ev.title || 'Academic Event').slice(0, 140),
+          eventType: String(ev.eventType || 'college_event').slice(0, 40),
+          startDate: String(ev.startDate),
+          endDate:
+            isISODate(ev.endDate) && ev.endDate >= String(ev.startDate)
+              ? String(ev.endDate)
+              : String(ev.startDate),
+          affectsAttendance: Boolean(ev.affectsAttendance),
+          substituteDayOfWeek:
+            ev.substituteDayOfWeek !== null &&
+            ev.substituteDayOfWeek !== undefined &&
+            Number.isInteger(Number(ev.substituteDayOfWeek))
+              ? Math.min(6, Math.max(0, Number(ev.substituteDayOfWeek)))
+              : null,
+          description: String(ev.description || '').slice(0, 400),
+        })),
+      attendanceRecords: (Array.isArray(b.attendanceRecords) ? b.attendanceRecords : [])
+        .slice(0, 5000)
+        .filter(
+          (rec): rec is Record<string, unknown> =>
+            isPlainObject(rec) &&
+            isISODate(rec.date) &&
+            ['attended', 'missed', 'cancelled', 'upcoming'].includes(String(rec.status))
+        )
+        .map((rec) => ({
+          subjectId: Number(rec.subjectId),
+          slotId: Number.isInteger(Number(rec.slotId)) && Number(rec.slotId) > 0 ? Number(rec.slotId) : null,
+          date: String(rec.date),
+          startTime: isTimeStr(rec.startTime) ? rec.startTime : '09:00',
+          endTime: isTimeStr(rec.endTime) ? rec.endTime : '10:00',
+          status: String(rec.status),
+          verificationMethod: ['manual', 'location_assisted', 'qr_ready'].includes(
+            String(rec.verificationMethod)
+          )
+            ? String(rec.verificationMethod)
+            : 'manual',
+          notes: String(rec.notes || '').slice(0, 300),
+        })),
+      plannedAbsences: (Array.isArray(b.plannedAbsences) ? b.plannedAbsences : [])
+        .slice(0, 1000)
+        .filter((pa): pa is Record<string, unknown> => isPlainObject(pa) && isISODate(pa.date))
+        .map((pa) => ({
+          date: String(pa.date),
+          subjectId:
+            pa.subjectId !== null && pa.subjectId !== undefined && Number.isInteger(Number(pa.subjectId))
+              ? Number(pa.subjectId)
+              : null,
+          slotId:
+            pa.slotId !== null && pa.slotId !== undefined && Number.isInteger(Number(pa.slotId))
+              ? Number(pa.slotId)
+              : null,
+          reason: String(pa.reason || '').slice(0, 240),
+          status: pa.status === 'cancelled' ? 'cancelled' : 'active',
+        })),
+      productivityEvents: (Array.isArray(b.productivityEvents) ? b.productivityEvents : [])
+        .slice(0, 2000)
+        .filter((pe): pe is Record<string, unknown> => isPlainObject(pe) && isISODate(pe.date))
+        .map((pe) => ({
+          title: String(pe.title || 'Focus Session').slice(0, 140),
+          category: String(pe.category || 'coding').slice(0, 40),
+          date: String(pe.date),
+          startTime: isTimeStr(pe.startTime) ? pe.startTime : '16:00',
+          endTime: isTimeStr(pe.endTime) ? pe.endTime : '17:30',
+          completed: Boolean(pe.completed),
+          priority: ['low', 'medium', 'high'].includes(String(pe.priority))
+            ? String(pe.priority)
+            : 'medium',
+          notes: String(pe.notes || '').slice(0, 400),
+        })),
+    };
+
+    await repo.restoreUserBackup(req.dbUser!.id, sanitizedBackup);
     const workspace = await repo.getUserWorkspace(req.dbUser!.id);
     res.json(workspace);
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Failed to restore backup';
-    res.status(500).json({ error: msg });
+    console.error('Restore backup error:', error);
+    res.status(500).json({ error: 'Failed to restore backup' });
   }
 });
 
-apiRouter.post('/parse-timetable', async (req: AuthRequest, res: Response) => {
+apiRouter.post('/parse-timetable', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { data, mimeType, filename, textContent } = req.body || {};
     const hasFile = typeof data === 'string' && data.length > 0;
@@ -697,10 +1028,16 @@ apiRouter.post('/parse-timetable', async (req: AuthRequest, res: Response) => {
     if (!hasFile && !hasText) {
       return res.status(400).json({ error: 'Please upload a file or paste timetable text.' });
     }
+    if (hasFile && data.length > 24 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Uploaded file exceeds maximum allowed size.' });
+    }
+    if (hasText && textContent.length > 150000) {
+      return res.status(400).json({ error: 'Pasted text exceeds maximum length.' });
+    }
     const parsed = await parseTimetableDocument({
       base64Data: hasFile ? data : undefined,
-      mimeType: typeof mimeType === 'string' ? mimeType : '',
-      filename: String(filename || 'timetable'),
+      mimeType: typeof mimeType === 'string' ? mimeType.slice(0, 120) : '',
+      filename: String(filename || 'timetable').slice(0, 180),
       textContent: hasText ? textContent : undefined,
     });
     res.json(parsed);
@@ -709,13 +1046,11 @@ apiRouter.post('/parse-timetable', async (req: AuthRequest, res: Response) => {
       return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
     }
     console.error('Timetable extraction error:', error);
-    const msg =
-      error instanceof Error ? error.message : 'Failed to extract timetable from uploaded file';
-    res.status(500).json({ error: msg });
+    res.status(500).json({ error: 'Failed to extract timetable from uploaded file' });
   }
 });
 
-apiRouter.post('/parse-calendar', async (req: AuthRequest, res: Response) => {
+apiRouter.post('/parse-calendar', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { data, mimeType, filename, textContent } = req.body || {};
     const hasFile = typeof data === 'string' && data.length > 0;
@@ -723,10 +1058,16 @@ apiRouter.post('/parse-calendar', async (req: AuthRequest, res: Response) => {
     if (!hasFile && !hasText) {
       return res.status(400).json({ error: 'Please upload a file or paste academic calendar text.' });
     }
+    if (hasFile && data.length > 24 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Uploaded file exceeds maximum allowed size.' });
+    }
+    if (hasText && textContent.length > 150000) {
+      return res.status(400).json({ error: 'Pasted text exceeds maximum length.' });
+    }
     const entries = await parseAcademicCalendarDocument({
       base64Data: hasFile ? data : undefined,
-      mimeType: typeof mimeType === 'string' ? mimeType : '',
-      filename: String(filename || 'calendar'),
+      mimeType: typeof mimeType === 'string' ? mimeType.slice(0, 120) : '',
+      filename: String(filename || 'calendar').slice(0, 180),
       textContent: hasText ? textContent : undefined,
     });
     res.json({ entries });
@@ -735,13 +1076,11 @@ apiRouter.post('/parse-calendar', async (req: AuthRequest, res: Response) => {
       return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
     }
     console.error('Calendar extraction error:', error);
-    const msg =
-      error instanceof Error ? error.message : 'Failed to extract academic calendar from uploaded file';
-    res.status(500).json({ error: msg });
+    res.status(500).json({ error: 'Failed to extract academic calendar from uploaded file' });
   }
 });
 
-apiRouter.post('/parse-absence-plan', async (req: AuthRequest, res: Response) => {
+apiRouter.post('/parse-absence-plan', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const b = req.body || {};
     const promptText = typeof b.text === 'string' ? b.text.trim() : '';
@@ -776,9 +1115,7 @@ apiRouter.post('/parse-absence-plan', async (req: AuthRequest, res: Response) =>
       return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
     }
     console.error('Absence plan parsing error:', error);
-    const msg =
-      error instanceof Error ? error.message : 'Failed to parse typed absence plan';
-    res.status(500).json({ error: msg });
+    res.status(500).json({ error: 'Failed to parse typed absence plan' });
   }
 });
 

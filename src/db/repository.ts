@@ -305,6 +305,15 @@ export async function upsertAttendanceRecord(
       .limit(1);
     if (!subj) return null;
 
+    if (data.slotId !== null && data.slotId !== undefined) {
+      const [slot] = await db
+        .select()
+        .from(timetableSlots)
+        .where(and(eq(timetableSlots.id, data.slotId), eq(timetableSlots.userId, userId)))
+        .limit(1);
+      if (!slot) return null;
+    }
+
     const { recordId, ...insertPayload } = data;
 
     if (recordId) {
@@ -404,6 +413,14 @@ export async function createPlannedAbsence(
         .where(and(eq(subjects.id, data.subjectId), eq(subjects.userId, userId)))
         .limit(1);
       if (!subj) return null;
+    }
+    if (data.slotId !== null && data.slotId !== undefined) {
+      const [slot] = await db
+        .select()
+        .from(timetableSlots)
+        .where(and(eq(timetableSlots.id, data.slotId), eq(timetableSlots.userId, userId)))
+        .limit(1);
+      if (!slot) return null;
     }
 
     const activeForDate = await db

@@ -279,6 +279,11 @@ export function memUpsertAttendanceRecord(
   const subj = state.subjects.find((s) => s.id === data.subjectId && s.userId === userId);
   if (!subj) return null;
 
+  if (data.slotId !== null && data.slotId !== undefined) {
+    const slot = state.timetableSlots.find((sl) => sl.id === data.slotId && sl.userId === userId);
+    if (!slot) return null;
+  }
+
   if (data.recordId) {
     const byId = state.attendanceRecords.find(
       (r) => r.userId === userId && r.id === data.recordId && r.subjectId === data.subjectId
@@ -342,6 +347,10 @@ export function memCreatePlannedAbsence(
   if (data.subjectId !== null && data.subjectId !== undefined) {
     const subj = state.subjects.find((s) => s.id === data.subjectId && s.userId === userId);
     if (!subj) return null;
+  }
+  if (data.slotId !== null && data.slotId !== undefined) {
+    const slot = state.timetableSlots.find((sl) => sl.id === data.slotId && sl.userId === userId);
+    if (!slot) return null;
   }
   const normSubj = data.subjectId ?? null;
   const normSlot = data.slotId ?? null;

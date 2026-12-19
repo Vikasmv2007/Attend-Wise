@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -7,8 +7,11 @@ import {
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
 
+type DemoUser = { uid: string; email: string; displayName?: string };
+
 interface AuthContextValue {
-  user: User | { uid: string; email: string; displayName?: string } | null;
+  user: User | DemoUser | null;
+  isDemoUser: boolean;
   loading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
@@ -19,21 +22,55 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function clearLegacyDemoStorage() {
+  try {
+    localStorage.removeItem('attendwise_demo_token');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function classifyGoogleAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+      ? err.code
+      : '';
+  const message = err instanceof Error ? err.message : '';
+
+  if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+    return 'Google Sign-In is not authorized for this preview domain yet in Firebase Auth settings. You can test the app now using "Open demo mode".';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google Sign-In was cancelled before completion. Click "Sign in with Google" to try again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while contacting Google Sign-In. Check your connection and try again.';
+  }
+  return message || 'Unable to sign in with Google. Please try again.';
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | { uid: string; email: string; displayName?: string } | null>(null);
+  const [user, setUser] = useState<User | DemoUser | null>(null);
+  const [isDemoUser, setIsDemoUser] = useState(false);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const demoTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const demoToken = localStorage.getItem('attendwise_demo_token');
-    if (demoToken) {
-      setUser({ uid: 'demo-student-123', email: 'demo@attendwise.app', displayName: 'Demo Student' });
-      setLoading(false);
-      return;
-    }
+    clearLegacyDemoStorage();
 
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
+      if (firebaseUser) {
+        demoTokenRef.current = null;
+        setIsDemoUser(false);
+        setUser(firebaseUser);
+      } else if (!demoTokenRef.current) {
+        setIsDemoUser(false);
+        setUser(null);
+      }
       setLoading(false);
     });
     return () => unsub();
@@ -41,27 +78,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    demoTokenRef.current = null;
+    setIsDemoUser(false);
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Unable to sign in with Google. Please try again.';
-      if (message.includes('auth/unauthorized-domain') || message.includes('popup') || message.includes('cancelled')) {
-        setAuthError('Domain authorization restriction on this preview URL. Click "Open demo mode" below for instant access.');
-      } else {
-        setAuthError(message);
-      }
+      setAuthError(classifyGoogleAuthError(err));
     }
   }, []);
 
   const signInAsDemoUser = useCallback(async () => {
-    localStorage.setItem('attendwise_demo_token', 'demo-token-123');
-    setUser({ uid: 'demo-student-123', email: 'demo@attendwise.app', displayName: 'Demo Student' });
     setAuthError(null);
+    clearLegacyDemoStorage();
+    try {
+      const res = await fetch('/api/auth/demo', { method: 'POST' });
+      const data = (await res.json()) as {
+        token?: string;
+        uid?: string;
+        email?: string;
+        displayName?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.token || !data.uid) {
+        throw new Error(data.error || 'Unable to start demo session right now.');
+      }
+      demoTokenRef.current = data.token;
+      setIsDemoUser(true);
+      setUser({
+        uid: data.uid,
+        email: data.email || 'demo@attendwise.app',
+        displayName: data.displayName || 'Demo Student',
+      });
+    } catch (err: unknown) {
+      demoTokenRef.current = null;
+      setIsDemoUser(false);
+      setAuthError(err instanceof Error ? err.message : 'Unable to start demo session.');
+    }
   }, []);
 
   const logout = useCallback(async () => {
-    localStorage.removeItem('attendwise_demo_token');
+    clearLegacyDemoStorage();
+    demoTokenRef.current = null;
+    setIsDemoUser(false);
     try {
       await signOut(auth);
     } catch {
@@ -71,9 +129,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const getToken = useCallback(async () => {
-    const demoToken = localStorage.getItem('attendwise_demo_token');
-    if (demoToken) {
-      return demoToken;
+    if (demoTokenRef.current) {
+      return demoTokenRef.current;
     }
     const current = auth.currentUser;
     if (!current) {
@@ -83,7 +140,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, authError, signInWithGoogle, signInAsDemoUser, logout, getToken }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        isDemoUser,
+        loading,
+        authError,
+        signInWithGoogle,
+        signInAsDemoUser,
+        logout,
+        getToken,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
@@ -94,3 +162,4 @@ export function useAuth() {
   if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
   return ctx;
 }
+

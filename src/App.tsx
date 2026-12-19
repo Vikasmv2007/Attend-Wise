@@ -84,7 +84,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
 ];
 
 function AttendWiseShell() {
-  const { user, loading: authLoading, authError, signInWithGoogle, signInAsDemoUser, logout, getToken } = useAuth();
+  const { user, isDemoUser, loading: authLoading, authError, signInWithGoogle, signInAsDemoUser, logout, getToken } = useAuth();
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -142,26 +142,24 @@ function AttendWiseShell() {
     setMobileNavOpen(false);
     setNotifDrawerOpen(false);
     setForceOnboarding(false);
-    const isDemo = Boolean(localStorage.getItem('attendwise_demo_token'));
     if (window.history.state?.awWorkspace) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-    if (isDemo) {
+    if (isDemoUser) {
       await logout();
       setShowLanding(false);
     } else {
       setShowLanding(true);
     }
-  }, [logout]);
+  }, [isDemoUser, logout]);
 
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       if (!user || event.state?.awWorkspace) return;
-      const isDemo = Boolean(localStorage.getItem('attendwise_demo_token'));
       setMobileNavOpen(false);
       setNotifDrawerOpen(false);
       setForceOnboarding(false);
-      if (isDemo) {
+      if (isDemoUser) {
         void logout();
         setShowLanding(false);
       } else {
@@ -170,7 +168,7 @@ function AttendWiseShell() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [user, logout]);
+  }, [user, isDemoUser, logout]);
 
   const engineInput: EngineInput | null = useMemo(() => {
     if (!workspace) return null;
