@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Loader2, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Home, Loader2, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
 import { getLocalTodayISO, addDays } from '../lib/attendanceEngine.ts';
@@ -57,6 +57,7 @@ interface Props {
   initialTimetableSlots?: TimetableSlot[];
   initialAcademicEvents?: AcademicEvent[];
   onCancel?: () => void;
+  onReturnToLanding?: () => void;
   onComplete: () => Promise<void>;
 }
 
@@ -66,6 +67,7 @@ export function OnboardingWizard({
   initialTimetableSlots = [],
   initialAcademicEvents = [],
   onCancel,
+  onReturnToLanding,
   onComplete,
 }: Props) {
   const { getToken } = useAuth();
@@ -399,9 +401,33 @@ export function OnboardingWizard({
       <div className="max-w-4xl mx-auto">
         <div className="mb-8 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold text-accent mb-1">
-              AttendWise Setup
-            </p>
+            {onReturnToLanding ? (
+              <button
+                type="button"
+                onClick={onReturnToLanding}
+                title="Back to landing page"
+                className="inline-flex items-center gap-2 text-xs font-semibold text-accent hover:text-accent-hover mb-2 transition-colors group"
+              >
+                <span className="w-6 h-6 rounded-lg flex items-center justify-center aw-btn-3d shrink-0 pointer-events-none">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M5.5 7.5H18.5M5.5 12H12.5M5.5 16.5H9.5M14 15.5L16.25 17.75L19.5 13"
+                      stroke="#ffffff"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </span>
+                <span className="group-hover:underline underline-offset-2">
+                  AttendWise · Back to Home
+                </span>
+              </button>
+            ) : (
+              <p className="text-xs font-semibold text-accent mb-1">
+                AttendWise Setup
+              </p>
+            )}
             <h1 className="text-2xl font-bold font-display text-ink tracking-tight text-balance">
               Configure your semester and attendance rules
             </h1>
@@ -409,7 +435,18 @@ export function OnboardingWizard({
               Set up your profile, subjects, weekly timetable, and college calendar for accurate forecasting.
             </p>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {onReturnToLanding && (
+              <button
+                type="button"
+                onClick={onReturnToLanding}
+                aria-label="Back to landing page"
+                title="Back to landing page"
+                className="aw-btn-3d-secondary w-9 h-9 inline-flex items-center justify-center text-ink"
+              >
+                <Home className="w-4 h-4 text-accent" />
+              </button>
+            )}
             <ThemeToggle />
             {onCancel && (
               <button

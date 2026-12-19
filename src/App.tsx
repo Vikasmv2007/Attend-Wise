@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar,
   CalendarOff,
+  Home,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -91,6 +92,7 @@ function AttendWiseShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [forceOnboarding, setForceOnboarding] = useState(false);
+  const [showLanding, setShowLanding] = useState(false);
 
   const [locationPromptSession, setLocationPromptSession] =
     useState<CalendarSessionInstance | null>(null);
@@ -124,8 +126,51 @@ function AttendWiseShell() {
       fetchWorkspace();
     } else {
       setWorkspace(null);
+      setShowLanding(false);
     }
   }, [user, fetchWorkspace]);
+
+  const handleEnterDemo = useCallback(async () => {
+    setShowLanding(false);
+    await signInAsDemoUser();
+    if (!window.history.state?.awWorkspace) {
+      window.history.pushState({ awWorkspace: true }, '', '#workspace');
+    }
+  }, [signInAsDemoUser]);
+
+  const handleReturnToLanding = useCallback(async () => {
+    setMobileNavOpen(false);
+    setNotifDrawerOpen(false);
+    setForceOnboarding(false);
+    const isDemo = Boolean(localStorage.getItem('attendwise_demo_token'));
+    if (window.history.state?.awWorkspace) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    if (isDemo) {
+      await logout();
+      setShowLanding(false);
+    } else {
+      setShowLanding(true);
+    }
+  }, [logout]);
+
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      if (!user || event.state?.awWorkspace) return;
+      const isDemo = Boolean(localStorage.getItem('attendwise_demo_token'));
+      setMobileNavOpen(false);
+      setNotifDrawerOpen(false);
+      setForceOnboarding(false);
+      if (isDemo) {
+        void logout();
+        setShowLanding(false);
+      } else {
+        setShowLanding(true);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [user, logout]);
 
   const engineInput: EngineInput | null = useMemo(() => {
     if (!workspace) return null;
@@ -254,7 +299,7 @@ function AttendWiseShell() {
     );
   }
 
-  if (!user) {
+  if (!user || showLanding) {
     return (
       <div className="min-h-screen bg-canvas text-ink flex flex-col">
         {/* Top Bar: Wordmark — Navigation — Action */}
@@ -301,13 +346,28 @@ function AttendWiseShell() {
 
             <div className="shrink-0 flex items-center gap-2.5">
               <ThemeToggle />
-              <button
-                type="button"
-                onClick={signInWithGoogle}
-                className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-              >
-                Sign in with Google
-              </button>
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLanding(false);
+                    if (!window.history.state?.awWorkspace) {
+                      window.history.pushState({ awWorkspace: true }, '', '#workspace');
+                    }
+                  }}
+                  className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  Open workspace
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={signInWithGoogle}
+                  className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  Sign in with Google
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -337,20 +397,46 @@ function AttendWiseShell() {
                   )}
 
                   <div className="flex flex-wrap items-center gap-3.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={signInAsDemoUser}
-                      className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
-                    >
-                      Open demo mode
-                    </button>
-                    <button
-                      type="button"
-                      onClick={signInWithGoogle}
-                      className="aw-btn-3d-secondary px-6 py-3 text-sm font-semibold whitespace-nowrap"
-                    >
-                      Sign in with Google
-                    </button>
+                    {user ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLanding(false);
+                            if (!window.history.state?.awWorkspace) {
+                              window.history.pushState({ awWorkspace: true }, '', '#workspace');
+                            }
+                          }}
+                          className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                        >
+                          Continue to workspace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={logout}
+                          className="aw-btn-3d-secondary px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                        >
+                          Sign out
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleEnterDemo}
+                          className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                        >
+                          Open demo mode
+                        </button>
+                        <button
+                          type="button"
+                          onClick={signInWithGoogle}
+                          className="aw-btn-3d-secondary px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                        >
+                          Sign in with Google
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   <p className="text-xs text-muted pt-1 max-w-[52ch]">
@@ -518,6 +604,7 @@ function AttendWiseShell() {
         initialTimetableSlots={workspace.timetableSlots}
         initialAcademicEvents={workspace.academicEvents}
         onCancel={forceOnboarding ? () => setForceOnboarding(false) : undefined}
+        onReturnToLanding={handleReturnToLanding}
         onComplete={async () => {
           setForceOnboarding(false);
           await fetchWorkspace();
@@ -548,21 +635,28 @@ function AttendWiseShell() {
     <div className="min-h-screen bg-canvas text-ink flex">
       {/* Desktop DirectSync Obsidian Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 aw-sidebar-surface shrink-0 sticky top-0 h-screen">
-        <div className="px-5 h-16 border-b border-rule flex items-center gap-3">
-          <span className="w-9 h-9 rounded-xl flex items-center justify-center aw-btn-3d shrink-0 pointer-events-none">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M5.5 7.5H18.5M5.5 12H12.5M5.5 16.5H9.5M14 15.5L16.25 17.75L19.5 13"
-                stroke="#fefefe"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </span>
-          <span className="text-base font-bold tracking-tight text-ink font-display whitespace-nowrap">
-            AttendWise
-          </span>
+        <div className="px-5 h-16 border-b border-rule flex items-center">
+          <button
+            type="button"
+            onClick={handleReturnToLanding}
+            title="Go to landing page"
+            className="flex items-center gap-3 text-left hover:opacity-90 transition-opacity"
+          >
+            <span className="w-9 h-9 rounded-xl flex items-center justify-center aw-btn-3d shrink-0 pointer-events-none">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M5.5 7.5H18.5M5.5 12H12.5M5.5 16.5H9.5M14 15.5L16.25 17.75L19.5 13"
+                  stroke="#fefefe"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <span className="text-base font-bold tracking-tight text-ink font-display whitespace-nowrap">
+              AttendWise
+            </span>
+          </button>
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto">
@@ -623,7 +717,14 @@ function AttendWiseShell() {
           />
           <aside className="relative w-64 max-w-[80%] bg-surface h-full border-r border-rule flex flex-col z-10">
             <div className="px-5 h-14 border-b border-rule flex items-center justify-between">
-              <span className="text-base font-bold text-ink font-display">AttendWise</span>
+              <button
+                type="button"
+                onClick={handleReturnToLanding}
+                title="Go to landing page"
+                className="text-base font-bold text-ink font-display hover:text-accent transition-colors"
+              >
+                AttendWise
+              </button>
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
@@ -690,6 +791,15 @@ function AttendWiseShell() {
           </div>
 
           <div className="relative flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleReturnToLanding}
+              aria-label="Back to landing page"
+              title="Back to landing page"
+              className="aw-btn-3d-secondary w-9 h-9 inline-flex items-center justify-center text-ink"
+            >
+              <Home className="w-4 h-4 text-accent" />
+            </button>
             <ThemeToggle />
             <button
               type="button"
