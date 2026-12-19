@@ -83,7 +83,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
 ];
 
 function AttendWiseShell() {
-  const { user, loading: authLoading, authError, signInWithGoogle, logout, getToken } = useAuth();
+  const { user, loading: authLoading, authError, signInWithGoogle, signInAsDemoUser, logout, getToken } = useAuth();
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -288,7 +288,14 @@ function AttendWiseShell() {
               </a>
             </nav>
 
-            <div className="shrink-0">
+            <div className="shrink-0 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={signInAsDemoUser}
+                className="px-4 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                ⚡ Demo Mode
+              </button>
               <button
                 type="button"
                 onClick={signInWithGoogle}
@@ -323,21 +330,22 @@ function AttendWiseShell() {
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-4 pt-1">
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={signInAsDemoUser}
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-xs transition-colors whitespace-nowrap"
+                  >
+                    ⚡ Continue in Demo Mode
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
                   <button
                     type="button"
                     onClick={signInWithGoogle}
-                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-xs transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg shadow-xs transition-colors whitespace-nowrap"
                   >
-                    Continue with Google
-                    <ArrowRight className="w-4 h-4" />
+                    Sign in with Google
                   </button>
-                  <a
-                    href="#capabilities"
-                    className="px-4 py-3 text-sm font-medium text-slate-700 hover:text-slate-950 transition-colors whitespace-nowrap"
-                  >
-                    Explore workflow
-                  </a>
                 </div>
 
                 <div className="pt-4 border-t border-slate-200/80 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">

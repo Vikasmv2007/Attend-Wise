@@ -74,9 +74,26 @@ export function CalendarImporter({ rows, onChange }: Props) {
         `No academic calendar dates found in ${sourceLabel}. You can paste the calendar text or add holidays/exams manually.`
       );
     } else {
-      onChange([...rows, ...newRows]);
+      const sortedNewRows = [...newRows].sort((a, b) =>
+        a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate)
+      );
+      const firstDate = sortedNewRows[0]?.startDate;
+      const lastDate = sortedNewRows.reduce(
+        (max, item) => (item.endDate > max ? item.endDate : max),
+        sortedNewRows[0]?.endDate || ''
+      );
+      const rangeSuffix = firstDate && lastDate
+        ? firstDate === lastDate
+          ? ` (${firstDate})`
+          : ` (${firstDate} to ${lastDate})`
+        : '';
+
+      const mergedRows = [...rows, ...sortedNewRows].sort((a, b) =>
+        a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate)
+      );
+      onChange(mergedRows);
       setNotice(
-        `Extracted ${newRows.length} calendar events from ${sourceLabel}. Verify categories and attendance exclusion rules below.`
+        `Extracted ${sortedNewRows.length} calendar events${rangeSuffix} from ${sourceLabel}. Verify categories and attendance exclusion rules below.`
       );
     }
   };
@@ -85,7 +102,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 68000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 120000);
 
     setLastFile(file);
     setError(null);
@@ -135,7 +152,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 68000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 120000);
 
     setError(null);
     setNotice(null);

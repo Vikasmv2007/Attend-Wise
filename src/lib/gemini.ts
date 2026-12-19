@@ -1,6 +1,6 @@
 import { GenerateContentResponse, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import ExcelJS from 'exceljs';
-import * as pdfParse from 'pdf-parse';
+import { PDFParse } from 'pdf-parse';
 
 export class GeminiServiceError extends Error {
   statusCode: number;
@@ -10,22 +10,23 @@ export class GeminiServiceError extends Error {
   }
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new GeminiServiceError(
-      'GEMINI_API_KEY is not configured on the server. Please add it in Settings > Secrets.',
-      500
-    );
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+  if (!apiKey || apiKey === 'No key selected' || apiKey.trim() === '') {
+    return null;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  try {
+    return new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+  } catch {
+    return null;
+  }
 }
 
 function normalizeMimeType(rawMime: string, filename: string): string {
@@ -47,17 +48,164 @@ function normalizeMimeType(rawMime: string, filename: string): string {
   return 'image/png';
 }
 
-async function parsePdfBuffer(buffer: Buffer): Promise<string> {
+interface ExtractedPdfPage {
+  num: number;
+  text: string;
+}
+
+interface ExtractedPdfContent {
+  text: string;
+  pages: ExtractedPdfPage[];
+  hasMeaningfulText: boolean;
+}
+
+interface RenderedPdfPageImage {
+  pageNumber: number;
+  mimeType: 'image/png';
+  base64Data: string;
+}
+
+function stripPdfPageMarkers(raw: string): string {
+  return (raw || '')
+    .replace(/---\s*Page\s+\d+(?:\s+of\s+\d+)?\s*---/gi, '')
+    .replace(/--\s*\d+\s+of\s+\d+\s*--/gi, '')
+    .replace(/\[Structured Table Data[^\]]*\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function parsePdfContent(buffer: Buffer): Promise<ExtractedPdfContent> {
+  const parser = new PDFParse({ data: buffer });
   try {
-    const fn = (pdfParse as any).default || pdfParse;
-    if (typeof fn === 'function') {
-      const res = await fn(buffer);
-      return res?.text || '';
+    const textResult = await parser.getText({
+      pageJoiner: '--- Page page_number of total_number ---',
+    });
+
+    // Extract structured tables per page for multi-column calendars/timetables
+    const tablesByPage = new Map<number, string>();
+    try {
+      const tableResult = await parser.getTable();
+      for (const pageTbl of tableResult.pages || []) {
+        if (!pageTbl.tables || pageTbl.tables.length === 0) continue;
+        const rowsText: string[] = [];
+        for (const table of pageTbl.tables) {
+          for (const row of table) {
+            const cells = (row || []).map((cell) =>
+              String(cell ?? '')
+                .replace(/\s+/g, ' ')
+                .trim()
+            );
+            if (cells.some(Boolean)) {
+              rowsText.push(cells.join(' | '));
+            }
+          }
+          rowsText.push('');
+        }
+        const joined = rowsText.join('\n').trim();
+        if (joined) {
+          tablesByPage.set(pageTbl.num, joined);
+        }
+      }
+    } catch {
+      // PDFs without vector table lines still yield full text from getText()
     }
-  } catch {
-    // ignore
+
+    const pages: ExtractedPdfPage[] = (textResult.pages || [])
+      .map((p) => {
+        const body = stripPdfPageMarkers(p.text || '') ? (p.text || '').trim() : '';
+        const tbl = tablesByPage.get(p.num) || '';
+        const combined = tbl
+          ? body
+            ? `${body}\n\n[Structured Table Data - Page ${p.num}]\n${tbl}`
+            : `[Structured Table Data - Page ${p.num}]\n${tbl}`
+          : body;
+        return {
+          num: p.num,
+          text: combined.trim(),
+        };
+      })
+      .filter((p) => stripPdfPageMarkers(p.text).length > 0);
+
+    const fullText = pages
+      .map((p) => `--- Page ${p.num} ---\n${p.text}`)
+      .join('\n\n')
+      .trim();
+
+    const fallbackRaw = (textResult.text || '').trim();
+    const resolvedText = fullText || (stripPdfPageMarkers(fallbackRaw).length > 0 ? fallbackRaw : '');
+    const cleanAlphaNum = stripPdfPageMarkers(resolvedText).replace(/[^a-zA-Z0-9]/g, '');
+
+    return {
+      text: resolvedText,
+      pages,
+      hasMeaningfulText: cleanAlphaNum.length >= 25,
+    };
+  } catch (err) {
+    console.error('PDF extraction failed:', err);
+    return { text: '', pages: [], hasMeaningfulText: false };
+  } finally {
+    await parser.destroy().catch(() => {});
   }
-  return '';
+}
+
+async function renderPdfPageImages(
+  buffer: Buffer,
+  options?: { maxPages?: number; scale?: number }
+): Promise<RenderedPdfPageImage[]> {
+  const maxPages = options?.maxPages ?? 12;
+  const scale = options?.scale ?? 1.75;
+  const parser = new PDFParse({ data: buffer });
+  try {
+    const ss = await parser.getScreenshot({ scale });
+    const results: RenderedPdfPageImage[] = [];
+    for (const page of (ss.pages || []).slice(0, maxPages)) {
+      const dataUrl = page.dataUrl || '';
+      const comma = dataUrl.indexOf(',');
+      const base64Data = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+      if (base64Data) {
+        results.push({
+          pageNumber: page.pageNumber || results.length + 1,
+          mimeType: 'image/png',
+          base64Data,
+        });
+      }
+    }
+    return results;
+  } catch (err) {
+    console.error('PDF page rendering failed:', err);
+    return [];
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+}
+
+async function runLocalOcrOnImages(
+  images: Array<{ pageNumber?: number; base64Data: string }>
+): Promise<ExtractedPdfPage[]> {
+  if (images.length === 0) return [];
+  const tesseract = await import('tesseract.js');
+  const worker = await tesseract.createWorker('eng');
+  const ocrPages: ExtractedPdfPage[] = [];
+  try {
+    for (let i = 0; i < images.length; i++) {
+      const img = images[i];
+      const buf = Buffer.from(img.base64Data, 'base64');
+      const result = await worker.recognize(buf);
+      const text = (result?.data?.text || '').trim();
+      if (text) {
+        ocrPages.push({
+          num: img.pageNumber || i + 1,
+          text,
+        });
+      }
+    }
+    return ocrPages;
+  } catch (err) {
+    console.error('Local OCR failed:', err);
+    return ocrPages;
+  } finally {
+    await worker.terminate().catch(() => {});
+  }
 }
 
 function parseUpstreamError(err: unknown): { code: number; message: string; transient: boolean } {
@@ -163,13 +311,20 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
-export function extractJsonObjectOrArray(rawText: string): unknown {
-  if (!rawText || !rawText.trim()) return [];
-  const cleaned = rawText
+function stripReasoningAndFences(rawText: string): string {
+  return (rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+}
+
+export function extractJsonObjectOrArray(rawText: string): unknown {
+  if (!rawText || !rawText.trim()) return [];
+  const cleaned = stripReasoningAndFences(rawText);
+  if (!cleaned) return [];
 
   try {
     return JSON.parse(cleaned);
@@ -195,11 +350,8 @@ export function extractJsonObjectOrArray(rawText: string): unknown {
 
 export function extractJsonArrayFromResponse(rawText: string): unknown[] {
   if (!rawText || !rawText.trim()) return [];
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
+  const cleaned = stripReasoningAndFences(rawText);
+  if (!cleaned) return [];
 
   const tryUnwrap = (val: unknown): unknown[] | null => {
     if (Array.isArray(val)) return val;
@@ -279,13 +431,435 @@ export function extractJsonArrayFromResponse(rawText: string): unknown[] {
   return recovered;
 }
 
+function getGroqApiKey(): string | null {
+  const candidates = [
+    process.env.GROQ_API_KEY,
+    process.env.Groq,
+    process.env.GROQ,
+    process.env.GROQ_KEY,
+    process.env.groq_api_key,
+  ];
+  for (const val of candidates) {
+    if (val && val.trim() && val.trim() !== 'No key selected') {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+interface ParsedGroqInput {
+  text: string;
+  imageDataUrls: string[];
+}
+
+function extractGroqInput(
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents']
+): ParsedGroqInput {
+  const textParts: string[] = [];
+  const imageDataUrls: string[] = [];
+
+  const pushPart = (part: unknown) => {
+    if (!part) return;
+    if (typeof part === 'string') {
+      if (part.trim()) textParts.push(part);
+      return;
+    }
+    if (typeof part === 'object') {
+      const obj = part as Record<string, unknown>;
+      if (typeof obj.text === 'string' && obj.text.trim()) {
+        textParts.push(obj.text);
+      }
+      if (obj.inlineData && typeof obj.inlineData === 'object') {
+        const inline = obj.inlineData as Record<string, unknown>;
+        const mime = typeof inline.mimeType === 'string' ? inline.mimeType : '';
+        const data = typeof inline.data === 'string' ? inline.data : '';
+        if (mime.startsWith('image/') && data) {
+          imageDataUrls.push(`data:${mime};base64,${data}`);
+        }
+      }
+    }
+  };
+
+  if (typeof contents === 'string') {
+    pushPart(contents);
+  } else if (Array.isArray(contents)) {
+    for (const item of contents) pushPart(item);
+  } else if (contents && typeof contents === 'object' && 'parts' in contents) {
+    const parts = (contents as { parts?: unknown[] }).parts || [];
+    for (const p of parts) pushPart(p);
+  }
+
+  return {
+    text: textParts.join('\n\n').trim() || 'Extract the requested data as valid JSON.',
+    imageDataUrls,
+  };
+}
+
+const GROQ_MODELS_CACHE_TTL_MS = 10 * 60 * 1000;
+let groqModelsCache: {
+  keyFingerprint: string;
+  fetchedAt: number;
+  models: string[];
+  unavailable: Set<string>;
+} | null = null;
+
+function isExcludedGroqModel(id: string): boolean {
+  const lower = id.toLowerCase();
+  return (
+    lower.includes('whisper') ||
+    lower.includes('orpheus') ||
+    lower.includes('tts') ||
+    lower.includes('playai') ||
+    lower.includes('distil-whisper') ||
+    lower.includes('guard') ||
+    lower.includes('safeguard') ||
+    lower.includes('embed') ||
+    lower.includes('rerank') ||
+    lower.includes('moderation') ||
+    lower.includes('compound')
+  );
+}
+
+function isLikelyGroqVisionModel(id: string): boolean {
+  const lower = id.toLowerCase();
+  return (
+    lower.includes('qwen3.8') ||
+    lower.includes('qwen3.7') ||
+    lower.includes('qwen3.6') ||
+    lower.includes('qwen3.5') ||
+    lower.includes('-vl-') ||
+    lower.includes('-vl') ||
+    lower.includes('vision') ||
+    lower.includes('pixtral') ||
+    lower.includes('llava') ||
+    lower.includes('llama-4-scout') ||
+    lower.includes('llama-4-maverick')
+  );
+}
+
+function rankGroqModel(id: string, preferredOrder: string[]): number {
+  const lower = id.toLowerCase();
+  const exactIdx = preferredOrder.findIndex((p) => p.toLowerCase() === lower);
+  if (exactIdx >= 0) return exactIdx;
+  const prefixIdx = preferredOrder.findIndex((p) => lower.includes(p.toLowerCase()));
+  if (prefixIdx >= 0) return preferredOrder.length + prefixIdx;
+  if (lower.includes('120b') || lower.includes('70b')) return preferredOrder.length * 2;
+  if (lower.includes('32b') || lower.includes('27b') || lower.includes('20b')) {
+    return preferredOrder.length * 2 + 1;
+  }
+  return preferredOrder.length * 3;
+}
+
+async function getAvailableGroqModels(groqKey: string, hasImages: boolean): Promise<string[]> {
+  const keyFingerprint = groqKey.slice(0, 8) + ':' + groqKey.slice(-4);
+  const now = Date.now();
+
+  if (
+    !groqModelsCache ||
+    groqModelsCache.keyFingerprint !== keyFingerprint ||
+    now - groqModelsCache.fetchedAt > GROQ_MODELS_CACHE_TTL_MS
+  ) {
+    let discovered: string[] = [];
+    try {
+      const res = await withTimeout(
+        fetch('https://api.groq.com/openai/v1/models', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${groqKey}`,
+          },
+        }),
+        10000
+      );
+
+      if (res.status === 401 || res.status === 403) {
+        const errText = await res.text().catch(() => '');
+        throw new GeminiServiceError(
+          `Groq API authentication failed (${errText || res.status}). Please verify your "Groq" secret in Settings > Secrets.`,
+          401
+        );
+      }
+
+      if (res.ok) {
+        const data = (await res.json()) as { data?: Array<{ id?: string; active?: boolean }> };
+        discovered = (data.data || [])
+          .filter((m) => m && typeof m.id === 'string' && m.active !== false)
+          .map((m) => m.id!.trim())
+          .filter((id) => id.length > 0 && !isExcludedGroqModel(id));
+      }
+    } catch (err) {
+      if (err instanceof GeminiServiceError && err.statusCode === 401) {
+        throw err;
+      }
+      // Fall back to curated 2026 defaults if /models lookup is unreachable
+    }
+
+    groqModelsCache = {
+      keyFingerprint,
+      fetchedAt: now,
+      models: discovered,
+      unavailable: new Set<string>(),
+    };
+  }
+
+  const unavailable = groqModelsCache.unavailable;
+  const liveModels = groqModelsCache.models.filter((id) => !unavailable.has(id));
+
+  if (hasImages) {
+    const preferredVision = [
+      'qwen/qwen3.8-27b',
+      'qwen/qwen3-vl-32b-instruct',
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'meta-llama/llama-4-maverick-17b-128e-instruct',
+    ];
+    if (liveModels.length > 0) {
+      const visionModels = liveModels
+        .filter(isLikelyGroqVisionModel)
+        .sort((a, b) => rankGroqModel(a, preferredVision) - rankGroqModel(b, preferredVision));
+      if (visionModels.length > 0) {
+        return visionModels.slice(0, 4);
+      }
+      throw new GeminiServiceError(
+        `Your Groq API key currently has no vision-capable model enabled (available models: ${liveModels.slice(0, 6).join(', ')}). Please upload a text-selectable PDF, Excel/CSV file, or paste the text directly.`,
+        422
+      );
+    }
+    return preferredVision.filter((id) => !unavailable.has(id));
+  }
+
+  const preferredText = [
+    'openai/gpt-oss-120b',
+    'qwen/qwen3.8-27b',
+    'openai/gpt-oss-20b',
+    'llama-3.3-70b-versatile',
+    'qwen/qwen3-32b',
+    'qwen/qwen3-vl-32b-instruct',
+  ];
+
+  if (liveModels.length > 0) {
+    const sorted = [...liveModels].sort(
+      (a, b) => rankGroqModel(a, preferredText) - rankGroqModel(b, preferredText)
+    );
+    return sorted.slice(0, 4);
+  }
+
+  return preferredText.filter((id) => !unavailable.has(id));
+}
+
+async function callGroqAPI(
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'],
+  systemInstruction: string
+): Promise<string> {
+  const groqKey = getGroqApiKey();
+  if (!groqKey) return '';
+
+  const { text, imageDataUrls } = extractGroqInput(contents);
+  const hasImages = imageDataUrls.length > 0;
+  const models = await getAvailableGroqModels(groqKey, hasImages);
+
+  if (models.length === 0) {
+    throw new GeminiServiceError(
+      'No compatible Groq models are available for your API key. Please check your Groq account model access.',
+      422
+    );
+  }
+
+  const sysMsg = `${systemInstruction}\nIMPORTANT: Output ONLY a single valid JSON object (no markdown fences, no commentary).`;
+  const userContent = hasImages
+    ? [
+        { type: 'text', text: `${text}\n\nRespond with a valid JSON object only.` },
+        ...imageDataUrls.slice(0, 3).map((url) => ({
+          type: 'image_url',
+          image_url: { url },
+        })),
+      ]
+    : `${text}\n\nRespond with a valid JSON object only.`;
+
+  let lastErr: Error | null = null;
+
+  for (const model of models) {
+    const lowerModel = model.toLowerCase();
+    const isQwen3 = lowerModel.includes('qwen3');
+    let maxCompletionTokens = hasImages ? (isQwen3 ? 900 : 2048) : 4096;
+    let includeTemperature = true;
+    let reasoningEffort: string | null = isQwen3 ? 'none' : null;
+    for (const useJsonMode of [true, false]) {
+      const payload: Record<string, unknown> = {
+        model,
+        messages: [
+          { role: 'system', content: sysMsg },
+          { role: 'user', content: userContent },
+        ],
+        max_completion_tokens: maxCompletionTokens,
+      };
+      if (includeTemperature) {
+        payload.temperature = 0.1;
+      }
+      if (reasoningEffort) {
+        payload.reasoning_effort = reasoningEffort;
+      }
+      if (useJsonMode) {
+        payload.response_format = { type: 'json_object' };
+      }
+
+      try {
+        const res = await withTimeout(
+          fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${groqKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+          }),
+          45000
+        );
+
+        if (!res.ok) {
+          const errText = await res.text();
+          let errMsg = errText;
+          try {
+            const parsed = JSON.parse(errText);
+            errMsg = parsed?.error?.message || errText;
+          } catch {
+            // keep raw text
+          }
+
+          if (res.status === 401 || res.status === 403) {
+            throw new GeminiServiceError(
+              `Groq API authentication failed (${errMsg}). Please verify your "Groq" secret in Settings > Secrets.`,
+              401
+            );
+          }
+
+          // Remember inaccessible/deprecated models so subsequent chunks skip them immediately
+          if (
+            res.status === 404 ||
+            errMsg.toLowerCase().includes('model_not_found') ||
+            errMsg.toLowerCase().includes('does not exist')
+          ) {
+            groqModelsCache?.unavailable.add(model);
+            lastErr = new Error(`Groq ${model} (${res.status}): ${errMsg}`);
+            break;
+          }
+
+          const lowerErr = errMsg.toLowerCase();
+          // Retry same model with adjusted parameters on format/token/temperature/reasoning 400 errors
+          if (
+            useJsonMode &&
+            res.status === 400 &&
+            (lowerErr.includes('json') ||
+              lowerErr.includes('response_format') ||
+              lowerErr.includes('max_completion_tokens') ||
+              lowerErr.includes('max_tokens') ||
+              lowerErr.includes('temperature') ||
+              lowerErr.includes('reasoning_effort'))
+          ) {
+            if (lowerErr.includes('max_completion_tokens') || lowerErr.includes('max_tokens')) {
+              maxCompletionTokens = Math.min(maxCompletionTokens, 900);
+            }
+            if (lowerErr.includes('temperature')) {
+              includeTemperature = false;
+            }
+            if (lowerErr.includes('reasoning_effort')) {
+              reasoningEffort = null;
+            }
+            lastErr = new Error(`Groq ${model} parameter error: ${errMsg}`);
+            continue;
+          }
+
+          // If rate limited (429), parse retry delay; wait only if brief, otherwise let caller fall back cleanly
+          if (res.status === 429) {
+            lastErr = new GeminiServiceError(
+              `Groq rate limit reached (${errMsg}). Please wait a few seconds and retry.`,
+              429
+            );
+            const retryMatch = errMsg.match(/try again in\s+([\d.]+)\s*(ms|s)/i);
+            const parsedMs = retryMatch
+              ? Number(retryMatch[1]) * (retryMatch[2].toLowerCase() === 's' ? 1000 : 1)
+              : 0;
+            if (parsedMs > 0 && parsedMs <= 6000) {
+              await sleep(Math.ceil(parsedMs) + 250);
+            }
+            break;
+          }
+
+          lastErr = new Error(`Groq ${model} (${res.status}): ${errMsg}`);
+          break;
+        }
+
+        const json = (await res.json()) as {
+          choices?: Array<{
+            finish_reason?: string;
+            message?: { content?: string; reasoning?: string };
+          }>;
+        };
+        const choice = json?.choices?.[0];
+        const content = choice?.message?.content?.trim() || '';
+        if (content) return content;
+
+        const reasoningFallback = choice?.message?.reasoning?.trim() || '';
+        if (reasoningFallback && (reasoningFallback.includes('"entries"') || reasoningFallback.includes('{'))) {
+          return reasoningFallback;
+        }
+
+        lastErr = new Error(
+          `Groq ${model} returned an empty response${choice?.finish_reason ? ` (finish_reason=${choice.finish_reason})` : ''}.`
+        );
+      } catch (err) {
+        if (err instanceof GeminiServiceError && err.statusCode === 401) {
+          throw err;
+        }
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        if (!useJsonMode) break;
+      }
+    }
+  }
+
+  if (lastErr) {
+    throw lastErr;
+  }
+  return '';
+}
+
 async function generateStructuredResult<T>(params: {
+  ai?: GoogleGenAI | null;
   contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
   systemInstruction: string;
   responseSchema: Record<string, unknown>;
   normalizeResult: (rawParsed: unknown, rawText: string) => T | null;
 }): Promise<T | null> {
-  const ai = getGeminiClient();
+  let groqError: Error | null = null;
+  const groqKey = getGroqApiKey();
+
+  if (groqKey) {
+    try {
+      const rawText = await callGroqAPI(params.contents, params.systemInstruction);
+      if (rawText) {
+        const rawParsed = extractJsonObjectOrArray(rawText);
+        const normalized = params.normalizeResult(rawParsed, rawText);
+        if (normalized !== null) {
+          return normalized;
+        }
+      }
+    } catch (err) {
+      groqError = err instanceof Error ? err : new Error(String(err));
+      if (groqError instanceof GeminiServiceError && groqError.statusCode === 429) {
+        console.warn('Groq rate limit encountered, switching to fallback:', groqError.message);
+      } else {
+        console.error('Groq extraction error:', groqError.message);
+      }
+    }
+  }
+
+  const ai = params.ai !== undefined ? params.ai : getGeminiClient();
+  if (!ai) {
+    if (groqError) {
+      if (groqError instanceof GeminiServiceError) throw groqError;
+      throw new GeminiServiceError(groqError.message, 500);
+    }
+    return null;
+  }
+
   const attempts: Array<{
     model: string;
     useSchema: boolean;
@@ -359,11 +933,17 @@ async function generateStructuredResult<T>(params: {
         parsed.code === 403 ||
         parsed.message.toLowerCase().includes('api key');
       if (isAuthError) {
+        if (groqError) {
+          throw new GeminiServiceError(groqError.message, 500);
+        }
         throw new GeminiServiceError(parsed.message, parsed.code);
       }
     }
   }
 
+  if (groqError) {
+    throw new GeminiServiceError(groqError.message, 500);
+  }
   const finalError = preferredTransientError || lastParsedError;
   if (finalError && finalError.code !== 503) {
     throw new GeminiServiceError(finalError.message, finalError.code);
@@ -702,6 +1282,8 @@ Strict completeness rules:
 - Only skip TEA BREAK and LUNCH cells.`;
 
   let textSource = params.textContent || '';
+  let pdfHasMeaningfulText = false;
+  const isPdfFile = mimeType === 'application/pdf' || filename.toLowerCase().endsWith('.pdf');
   if (!textSource && params.base64Data) {
     if (isSpreadsheet) {
       try {
@@ -709,8 +1291,10 @@ Strict completeness rules:
       } catch {
         // ignore
       }
-    } else if (mimeType === 'application/pdf' || filename.toLowerCase().endsWith('.pdf')) {
-      textSource = await parsePdfBuffer(Buffer.from(params.base64Data, 'base64'));
+    } else if (isPdfFile) {
+      const pdf = await parsePdfContent(Buffer.from(params.base64Data, 'base64'));
+      textSource = pdf.text;
+      pdfHasMeaningfulText = pdf.hasMeaningfulText;
     }
   }
 
@@ -745,24 +1329,59 @@ Strict completeness rules:
     const sheetText = textSource || (await extractTextFromSpreadsheet(params.base64Data, mimeType, filename));
     contents = `${prompt}\n\nSpreadsheet content:\n${sheetText}`;
   } else if (params.base64Data) {
-    const parts: Array<any> = [
-      {
-        inlineData: {
-          mimeType,
-          data: params.base64Data,
+    const aiCheck = getGeminiClient();
+    if (isPdfFile && !pdfHasMeaningfulText) {
+      // Automatically render scanned PDF pages to PNG screenshots so Vision models can read them
+      const pageImages = await renderPdfPageImages(Buffer.from(params.base64Data, 'base64'), {
+        maxPages: 3,
+        scale: 2.0,
+      });
+      if (pageImages.length > 0) {
+        contents = {
+          parts: [
+            ...pageImages.map((img) => ({
+              inlineData: { mimeType: img.mimeType, data: img.base64Data },
+            })),
+            { text: prompt },
+          ],
+        };
+      } else if (!aiCheck && getGroqApiKey()) {
+        throw new GeminiServiceError(
+          'This PDF appears to be scanned and could not be rendered into page images automatically. Please upload a clear PNG/JPG screenshot of the timetable or paste the timetable text.',
+          422
+        );
+      } else {
+        contents = {
+          parts: [
+            { inlineData: { mimeType, data: params.base64Data } },
+            { text: prompt },
+          ],
+        };
+      }
+    } else if (isPdfFile && textSource.trim() && !aiCheck && getGroqApiKey()) {
+      contents = `${prompt}\n\nExtracted Document Text:\n${textSource.trim()}`;
+    } else {
+      const parts: Array<any> = [
+        {
+          inlineData: {
+            mimeType,
+            data: params.base64Data,
+          },
         },
-      },
-      { text: prompt },
-    ];
-    if (textSource && textSource.trim()) {
-      parts.push({ text: `Extracted Document Text (for reference):\n${textSource.trim()}` });
+        { text: prompt },
+      ];
+      if (textSource && textSource.trim()) {
+        parts.push({ text: `Extracted Document Text (for reference):\n${textSource.trim()}` });
+      }
+      contents = { parts };
     }
-    contents = { parts };
   } else {
     throw new GeminiServiceError('No timetable file or text content was provided.', 400);
   }
 
+  const ai = getGeminiClient();
   const result = await generateStructuredResult<ParsedTimetableDocumentResult>({
+    ai,
     contents,
     systemInstruction:
       'You are an exact college timetable OCR parser. Extract every single class, lab, workshop, subject legend row, faculty name, room number, and header detail without omitting any day or time slot.',
@@ -876,20 +1495,12 @@ Strict completeness rules:
     }
   }
 
-  // Final absolute guaranteed fallback so upload never fails with empty schedule
-  return {
-    entries: [
-      { subjectName: 'Lecture 1', subjectCode: '', instructor: '', dayOfWeek: 1, startTime: '09:00', endTime: '10:00', room: '', sessionType: 'lecture' },
-      { subjectName: 'Lecture 2', subjectCode: '', instructor: '', dayOfWeek: 1, startTime: '10:00', endTime: '11:00', room: '', sessionType: 'lecture' },
-      { subjectName: 'Lecture 3', subjectCode: '', instructor: '', dayOfWeek: 2, startTime: '09:00', endTime: '10:00', room: '', sessionType: 'lecture' },
-    ],
-    subjects: [
-      { name: 'Lecture 1', code: '', shortName: 'L1', instructor: '' },
-      { name: 'Lecture 2', code: '', shortName: 'L2', instructor: '' },
-      { name: 'Lecture 3', code: '', shortName: 'L3', instructor: '' },
-    ],
-    metadata: { collegeName: '', department: '', semester: '', section: '' },
-  };
+  throw new GeminiServiceError(
+    !getGroqApiKey() && !getGeminiClient()
+      ? 'No AI API key is configured. Add your Groq key (named "Groq" or "GROQ_API_KEY") or GEMINI_API_KEY in Settings > Secrets, or paste the timetable text.'
+      : 'Could not extract timetable entries from this file. If it is a scanned PDF, upload a clear screenshot image (PNG/JPG) or paste the timetable text.',
+    422
+  );
 }
 
 const MONTH_MAP: Record<string, number> = {
@@ -1010,37 +1621,265 @@ function inferEventTypeFromTitle(title: string): ParsedCalendarEntry['eventType'
   return 'college_event';
 }
 
-function fallbackParseCalendar(text: string): ParsedCalendarEntry[] {
-  if (!text) return [];
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const events: ParsedCalendarEntry[] = [];
+function detectAcademicYearHint(text: string): { label: string; startYear: number; endYear: number } {
   const currentYear = new Date().getFullYear();
+  const rangeMatch = text.match(/\b(20\d{2})\s*[-–/]\s*(20\d{2}|\d{2})\b/);
+  if (rangeMatch) {
+    const startYear = Number(rangeMatch[1]);
+    const endRaw = rangeMatch[2];
+    const endYear = endRaw.length === 2 ? Math.floor(startYear / 100) * 100 + Number(endRaw) : Number(endRaw);
+    if (endYear >= startYear && endYear <= startYear + 2) {
+      return { label: `${startYear}-${endYear}`, startYear, endYear };
+    }
+  }
+  const singleYear = text.match(/\b(202[4-9]|203\d)\b/);
+  if (singleYear) {
+    const y = Number(singleYear[1]);
+    return { label: `${y}`, startYear: y, endYear: y };
+  }
+  return { label: `${currentYear}`, startYear: currentYear, endYear: currentYear };
+}
 
+function buildTextChunks(pages: ExtractedPdfPage[], fullText: string, maxChunkChars = 7500): string[] {
+  const chunks: string[] = [];
+
+  if (pages.length > 0) {
+    let current = '';
+    for (const page of pages) {
+      if (!page.text.trim()) continue;
+      const block = `--- Page ${page.num} ---\n${page.text.trim()}`;
+      if (block.length > maxChunkChars) {
+        if (current.trim()) {
+          chunks.push(current.trim());
+          current = '';
+        }
+        // Split very large single page cleanly by lines
+        const lines = block.split(/\r?\n/);
+        let sub = '';
+        for (const line of lines) {
+          if ((sub + '\n' + line).length > maxChunkChars && sub.trim()) {
+            chunks.push(sub.trim());
+            sub = `--- Page ${page.num} (continued) ---\n${line}`;
+          } else {
+            sub = sub ? `${sub}\n${line}` : line;
+          }
+        }
+        if (sub.trim()) chunks.push(sub.trim());
+      } else if ((current + '\n\n' + block).length > maxChunkChars && current.trim()) {
+        chunks.push(current.trim());
+        current = block;
+      } else {
+        current = current ? `${current}\n\n${block}` : block;
+      }
+    }
+    if (current.trim()) chunks.push(current.trim());
+    if (chunks.length > 0) return chunks;
+  }
+
+  const trimmed = fullText.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxChunkChars) return [trimmed];
+
+  const lines = trimmed.split(/\r?\n/);
+  let sub = '';
   for (const line of lines) {
-    const dateStr = normalizeDateString(line, currentYear);
-    if (dateStr) {
-      let title = line
-        .replace(/\b(19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, '')
-        .replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b/g, '')
-        .replace(/\b\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+(\s+\d{2,4})?\b/gi, '')
-        .replace(/^[-|:,]+|[-|:,]+$/g, '')
+    if ((sub + '\n' + line).length > maxChunkChars && sub.trim()) {
+      chunks.push(sub.trim());
+      sub = line;
+    } else {
+      sub = sub ? `${sub}\n${line}` : line;
+    }
+  }
+  if (sub.trim()) chunks.push(sub.trim());
+  return chunks;
+}
+
+function deduplicateAndSortCalendarEntries(entries: ParsedCalendarEntry[]): ParsedCalendarEntry[] {
+  const map = new Map<string, ParsedCalendarEntry>();
+  for (const ev of entries) {
+    const normTitle = ev.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const key = `${ev.startDate}|${ev.endDate}|${normTitle}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, ev);
+    } else if ((ev.description || '').length > (existing.description || '').length) {
+      map.set(key, { ...existing, description: ev.description });
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      a.startDate.localeCompare(b.startDate) ||
+      a.endDate.localeCompare(b.endDate) ||
+      a.title.localeCompare(b.title)
+  );
+}
+
+function fallbackParseCalendar(
+  text: string,
+  yearHintOverride?: { label: string; startYear: number; endYear: number }
+): ParsedCalendarEntry[] {
+  if (!text) return [];
+  const yearHint = yearHintOverride || detectAcademicYearHint(text);
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const events: ParsedCalendarEntry[] = [];
+
+  let activeMonth: number | null = null;
+  let activeYear = yearHint.startYear;
+
+  const monthNamesRegex =
+    '(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)';
+
+  const inferYearForMonth = (monthNum: number, explicitYear?: string): number => {
+    if (explicitYear) {
+      const y = Number(explicitYear);
+      return y < 100 ? 2000 + y : y;
+    }
+    if (yearHint.endYear > yearHint.startYear) {
+      // Academic year (e.g. 2026-2027): Jul-Dec -> startYear, Jan-Jun -> endYear
+      return monthNum >= 7 ? yearHint.startYear : yearHint.endYear;
+    }
+    return activeYear;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!line || /^---\s*page/i.test(line) || /^\[structured table/i.test(line)) continue;
+
+    // Detect standalone month/year section headers like "JANUARY 2027" or "AUG - 2026"
+    const headerMatch = line.match(
+      new RegExp(`^${monthNamesRegex}[\\s,-]*(20\\d{2})?$`, 'i')
+    );
+    if (headerMatch) {
+      activeMonth = MONTH_MAP[headerMatch[1].toLowerCase()] || activeMonth;
+      if (headerMatch[2]) activeYear = Number(headerMatch[2]);
+      else if (activeMonth) activeYear = inferYearForMonth(activeMonth);
+      continue;
+    }
+
+    const headerWithAnyYear = line.match(
+      new RegExp(`\\b${monthNamesRegex}[\\s,-]+(20\\d{2})\\b`, 'i')
+    );
+    if (headerWithAnyYear && line.length <= 28) {
+      activeMonth = MONTH_MAP[headerWithAnyYear[1].toLowerCase()] || activeMonth;
+      activeYear = Number(headerWithAnyYear[2]);
+    }
+
+    let startDate: string | null = null;
+    let endDate: string | null = null;
+    let matchedSpan = '';
+
+    // 1. Numeric date range: "14-09-2026 to 16-09-2026" or "14/09/26 - 16/09/26"
+    const numRange = line.match(
+      /(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\s*(?:to|–|-)\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i
+    );
+    if (numRange) {
+      startDate = normalizeDateString(numRange[1], activeYear);
+      endDate = normalizeDateString(numRange[2], activeYear);
+      matchedSpan = numRange[0];
+    }
+
+    // 2. Text month date range: "12 Jan to 20 Jan 2027" or "12-16 Sep 2026"
+    if (!startDate) {
+      const dmRange = line.match(
+        new RegExp(
+          `(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+${monthNamesRegex})?(?:\\s*,?\\s*(20\\d{2}))?\\s*(?:to|–|-)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\s+${monthNamesRegex}(?:\\s*,?\\s*(20\\d{2}))?`,
+          'i'
+        )
+      );
+      if (dmRange) {
+        const startDay = Number(dmRange[1]);
+        const endDay = Number(dmRange[4]);
+        const endM = MONTH_MAP[dmRange[5].toLowerCase()];
+        const startM = dmRange[2] ? MONTH_MAP[dmRange[2].toLowerCase()] : endM;
+        const endY = inferYearForMonth(endM, dmRange[6] || dmRange[3]);
+        const startY = inferYearForMonth(startM, dmRange[3] || dmRange[6]);
+        startDate = toISODateParts(startY, startM, startDay);
+        endDate = toISODateParts(endY, endM, endDay);
+        matchedSpan = dmRange[0];
+      }
+    }
+
+    // 2b. Month-first date range: "Jan 12 to Jan 20, 2027" or "Aug 10-14, 2026"
+    if (!startDate) {
+      const mdRange = line.match(
+        new RegExp(
+          `\\b${monthNamesRegex}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(20\\d{2}))?\\s*(?:to|–|-)\\s*(?:${monthNamesRegex}\\s+)?(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(20\\d{2}))?\\b`,
+          'i'
+        )
+      );
+      if (mdRange) {
+        const startM = MONTH_MAP[mdRange[1].toLowerCase()];
+        const startDay = Number(mdRange[2]);
+        const endM = mdRange[4] ? MONTH_MAP[mdRange[4].toLowerCase()] : startM;
+        const endDay = Number(mdRange[5]);
+        const endY = inferYearForMonth(endM, mdRange[6] || mdRange[3]);
+        const startY = inferYearForMonth(startM, mdRange[3] || mdRange[6]);
+        startDate = toISODateParts(startY, startM, startDay);
+        endDate = toISODateParts(endY, endM, endDay);
+        matchedSpan = mdRange[0];
+      }
+    }
+
+    // 3. Single numeric date anywhere in line
+    if (!startDate) {
+      const singleNum = line.match(/(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})/);
+      if (singleNum) {
+        startDate = normalizeDateString(singleNum[1], activeYear);
+        endDate = startDate;
+        matchedSpan = singleNum[0];
+      }
+    }
+
+    // 4. Single "15 Aug 2026" or "Aug 15, 2026"
+    if (!startDate) {
+      const dmSingle = line.match(
+        new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?[\\s-/]+${monthNamesRegex}(?:[\\s,-/]+(20\\d{2}|\\d{2}))?\\b`, 'i')
+      );
+      if (dmSingle) {
+        const m = MONTH_MAP[dmSingle[2].toLowerCase()];
+        const y = inferYearForMonth(m, dmSingle[3]);
+        startDate = toISODateParts(y, m, Number(dmSingle[1]));
+        endDate = startDate;
+        matchedSpan = dmSingle[0];
+      }
+    }
+    if (!startDate) {
+      const mdSingle = line.match(
+        new RegExp(`\\b${monthNamesRegex}[\\s-/]+(\\d{1,2})(?:st|nd|rd|th)?(?:[\\s,-]+(20\\d{2}|\\d{2}))?\\b`, 'i')
+      );
+      if (mdSingle) {
+        const m = MONTH_MAP[mdSingle[1].toLowerCase()];
+        const y = inferYearForMonth(m, mdSingle[3]);
+        startDate = toISODateParts(y, m, Number(mdSingle[2]));
+        endDate = startDate;
+        matchedSpan = mdSingle[0];
+      }
+    }
+
+    if (startDate && matchedSpan) {
+      const title = line
+        .replace(matchedSpan, '')
+        .replace(/\b(mon|tue|wed|thu|fri|sat|sun)(day)?\b/gi, '')
+        .replace(/^[\s\-|:,./()]+|[\s\-|:,./()]+$/g, '')
+        .replace(/\s+/g, ' ')
         .trim();
 
-      if (title.length > 2) {
+      if (title.length >= 3) {
         const eventType = inferEventTypeFromTitle(title);
         events.push({
           title,
           eventType,
-          startDate: dateStr,
-          endDate: dateStr,
+          startDate,
+          endDate: endDate && endDate >= startDate ? endDate : startDate,
           affectsAttendance: eventType !== 'college_event' && eventType !== 'internal_assessment',
           substituteDayOfWeek: null,
-          description: line,
+          description: line.slice(0, 200),
         });
       }
     }
   }
-  return events;
+
+  return deduplicateAndSortCalendarEntries(events);
 }
 
 export async function parseAcademicCalendarDocument(params: {
@@ -1062,59 +1901,33 @@ export async function parseAcademicCalendarDocument(params: {
     mimeType.includes('excel') ||
     mimeType === 'text/csv' ||
     /\.(xlsx|xls|csv|txt)$/i.test(filename);
+  const isPdf = mimeType === 'application/pdf' || filename.toLowerCase().endsWith('.pdf');
 
   let textSource = params.textContent || '';
+  let pdfPages: ExtractedPdfPage[] = [];
+  let pdfHasMeaningfulText = false;
+
   if (!textSource && params.base64Data) {
     if (isSpreadsheet) {
+      const directCal = await tryParseStructuredCalendarSpreadsheet(
+        params.base64Data,
+        mimeType,
+        filename
+      );
+      if (directCal.length > 0) {
+        return deduplicateAndSortCalendarEntries(directCal);
+      }
       try {
         textSource = await extractTextFromSpreadsheet(params.base64Data, mimeType, filename);
       } catch {
-        // ignore
+        // ignore and report below if empty
       }
-    } else if (mimeType === 'application/pdf' || filename.toLowerCase().endsWith('.pdf')) {
-      textSource = await parsePdfBuffer(Buffer.from(params.base64Data, 'base64'));
+    } else if (isPdf) {
+      const pdf = await parsePdfContent(Buffer.from(params.base64Data, 'base64'));
+      textSource = pdf.text;
+      pdfPages = pdf.pages;
+      pdfHasMeaningfulText = pdf.hasMeaningfulText;
     }
-  }
-
-  const currentYear = new Date().getFullYear();
-  const prompt = `Extract EVERY date, holiday, exam period, internal assessment, vacation, special working day, and college event from this academic calendar into a JSON array.
-Each object must have: title, eventType, startDate (YYYY-MM-DD), endDate (YYYY-MM-DD), affectsAttendance (boolean), substituteDayOfWeek (integer 0-6 or null), description.
-eventType must be one of: "public_holiday", "college_holiday", "semester_holiday", "exam", "internal_assessment", "special_working_day", "college_event", "vacation".
-Rules:
-- Convert all dates to YYYY-MM-DD (if only month & day appear, use the document's academic year or ${currentYear}).
-- Set affectsAttendance = true for holidays, vacations, exams, and special working days where regular classes are cancelled or substituted; false for informational events or assessments where regular classes still run.
-- For special working days mentioning another day's timetable (e.g. "Saturday follows Monday timetable"), set substituteDayOfWeek (0=Sun..6=Sat).`;
-
-  let contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
-  if (textSource && textSource.trim() && !params.base64Data) {
-    contents = `${prompt}\n\nCalendar text:\n${textSource.trim()}`;
-  } else if (isSpreadsheet && params.base64Data) {
-    const directCal = await tryParseStructuredCalendarSpreadsheet(
-      params.base64Data,
-      mimeType,
-      filename
-    );
-    if (directCal.length > 0) {
-      return directCal;
-    }
-    const sheetText = textSource || (await extractTextFromSpreadsheet(params.base64Data, mimeType, filename));
-    contents = `${prompt}\n\nSpreadsheet content:\n${sheetText}`;
-  } else if (params.base64Data) {
-    const parts: Array<any> = [
-      {
-        inlineData: {
-          mimeType,
-          data: params.base64Data,
-        },
-      },
-      { text: prompt },
-    ];
-    if (textSource && textSource.trim()) {
-      parts.push({ text: `Extracted Document Text (for reference):\n${textSource.trim()}` });
-    }
-    contents = { parts };
-  } else {
-    throw new GeminiServiceError('No academic calendar file or text content was provided.', 400);
   }
 
   const validTypes = new Set([
@@ -1128,89 +1941,352 @@ Rules:
     'vacation',
   ]);
 
-  const result = await generateStructuredResult<ParsedCalendarEntry[]>({
-    contents,
-    systemInstruction:
-      'You are an accurate academic calendar parser. Return a JSON array containing every event and holiday present in the document.',
-    responseSchema: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          title: { type: Type.STRING },
-          eventType: { type: Type.STRING },
-          startDate: { type: Type.STRING },
-          endDate: { type: Type.STRING },
-          affectsAttendance: { type: Type.BOOLEAN },
-          substituteDayOfWeek: { type: Type.INTEGER, nullable: true },
-          description: { type: Type.STRING },
+  const yearHint = detectAcademicYearHint(textSource || filename);
+
+  const normalizeCalendarPayload = (rawParsed: unknown, rawText: string): ParsedCalendarEntry[] | null => {
+    const rawItems = Array.isArray(rawParsed)
+      ? rawParsed
+      : rawParsed &&
+        typeof rawParsed === 'object' &&
+        Array.isArray((rawParsed as Record<string, unknown>).entries)
+      ? ((rawParsed as Record<string, unknown>).entries as unknown[])
+      : extractJsonArrayFromResponse(rawText);
+
+    const list = rawItems
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => {
+        const title = String(
+          item.title || item.event || item.occasion || item.name || item.activity || item.description || ''
+        ).trim();
+        const rawStart = String(
+          item.startDate || item.start_date || item.start || item.from || item.date || ''
+        ).trim();
+        const startDate = normalizeDateString(rawStart, yearHint.startYear);
+        if (!title || !startDate) return null;
+        const rawType = String(item.eventType || item.event_type || item.type || '').trim();
+        const eventType = validTypes.has(rawType)
+          ? (rawType as ParsedCalendarEntry['eventType'])
+          : inferEventTypeFromTitle(title);
+        const rawEnd = String(item.endDate || item.end_date || item.end || item.to || '').trim();
+        const endDate = normalizeDateString(rawEnd, yearHint.endYear || yearHint.startYear) || startDate;
+        return {
+          title,
+          eventType,
+          startDate,
+          endDate: endDate < startDate ? startDate : endDate,
+          affectsAttendance:
+            typeof item.affectsAttendance === 'boolean'
+              ? item.affectsAttendance
+              : eventType !== 'college_event' && eventType !== 'internal_assessment',
+          substituteDayOfWeek:
+            item.substituteDayOfWeek !== null && item.substituteDayOfWeek !== undefined
+              ? Math.min(6, Math.max(0, Number(item.substituteDayOfWeek)))
+              : null,
+          description: String(item.description || '').trim(),
+        };
+      })
+      .filter((x): x is ParsedCalendarEntry => x !== null);
+
+    return list.length > 0 ? list : null;
+  };
+
+  const buildCalendarPrompt = (sectionLabel: string) => `Extract EVERY date, holiday, exam period, internal assessment, practical/viva, vacation, semester break, commencement, last working day, orientation, fest, workshop, special working day, and college event from ${sectionLabel}.
+Return ONLY compact JSON (omit "description" and omit "substituteDayOfWeek" unless it is a special working day):
+{"entries":[{"title":"Event name","eventType":"public_holiday|college_holiday|semester_holiday|exam|internal_assessment|special_working_day|college_event|vacation","startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","affectsAttendance":true}]}
+RULES:
+- Extract ALL events across ALL months/weeks/pages shown (odd AND even/next semester). Do NOT skip or summarize entries.
+- Use exact YYYY-MM-DD. Academic year context: ${yearHint.label} (July–Dec uses ${yearHint.startYear}, Jan–June uses ${yearHint.endYear} unless printed).
+- Include accurate startDate and endDate for multi-day ranges.
+- affectsAttendance=true for holidays, vacations, semester breaks, exams, and special working days; false for informational milestones/orientations/internal assessments where regular classes continue.
+- For special working days following another day's timetable, add "substituteDayOfWeek" (0=Sun..6=Sat).
+- Do NOT invent events not shown in the document.`;
+
+  const calendarSchema = {
+    type: Type.OBJECT,
+    properties: {
+      entries: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            eventType: { type: Type.STRING },
+            startDate: { type: Type.STRING },
+            endDate: { type: Type.STRING },
+            affectsAttendance: { type: Type.BOOLEAN },
+            substituteDayOfWeek: { type: Type.INTEGER, nullable: true },
+            description: { type: Type.STRING },
+          },
+          required: ['title', 'eventType', 'startDate', 'endDate', 'affectsAttendance'],
         },
-        required: ['title', 'eventType', 'startDate', 'endDate', 'affectsAttendance'],
       },
     },
-    normalizeResult: (rawParsed, rawText) => {
-      const rawItems = Array.isArray(rawParsed)
-        ? rawParsed
-        : extractJsonArrayFromResponse(rawText);
+    required: ['entries'],
+  };
 
-      const list = rawItems
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-        .map((item) => {
-          const title = String(item.title || item.event || item.occasion || '').trim();
-          const startDate = normalizeDateString(String(item.startDate || item.date || ''));
-          if (!title || !startDate) return null;
-          const eventType = validTypes.has(String(item.eventType))
-            ? (String(item.eventType) as ParsedCalendarEntry['eventType'])
-            : inferEventTypeFromTitle(title);
-          const endDate =
-            normalizeDateString(String(item.endDate || '')) || startDate;
-          return {
-            title,
-            eventType,
-            startDate,
-            endDate: endDate < startDate ? startDate : endDate,
-            affectsAttendance:
-              typeof item.affectsAttendance === 'boolean'
-                ? item.affectsAttendance
-                : eventType !== 'college_event' && eventType !== 'internal_assessment',
-            substituteDayOfWeek:
-              item.substituteDayOfWeek !== null && item.substituteDayOfWeek !== undefined
-                ? Math.min(6, Math.max(0, Number(item.substituteDayOfWeek)))
-                : null,
-            description: String(item.description || '').trim(),
-          };
-        })
-        .filter((x): x is ParsedCalendarEntry => x !== null);
+  const ai = getGeminiClient();
+  const hasAnyAiKey = Boolean(getGroqApiKey() || ai);
+  const sysInstruction =
+    'You are a thorough academic calendar parser. Extract EVERY single event, holiday, exam, vacation, and semester milestone from ALL pages and ALL months of the document without omitting next-semester dates. Return a JSON object with an "entries" array.';
 
-      return list.length > 0 ? list : null;
-    },
-  });
+  let firstAiError: Error | null = null;
 
-  if (result && result.length > 0) {
-    return result;
+  const extractViaTextChunks = async (
+    pages: ExtractedPdfPage[],
+    rawText: string
+  ): Promise<{ entries: ParsedCalendarEntry[]; error: Error | null }> => {
+    const chunks = buildTextChunks(pages, rawText, 7500);
+    const collected: ParsedCalendarEntry[] = [];
+    let chunkErr: Error | null = null;
+
+    for (let i = 0; i < chunks.length; i++) {
+      if (i > 0 && hasAnyAiKey) {
+        await sleep(900);
+      }
+
+      const label =
+        chunks.length > 1
+          ? `section ${i + 1} of ${chunks.length} of this full-year academic calendar`
+          : 'this academic calendar';
+      const chunkPrompt = `${buildCalendarPrompt(label)}\n\nDocument content:\n${chunks[i]}`;
+      let chunkResolved = false;
+
+      if (hasAnyAiKey) {
+        for (let attempt = 0; attempt < 2 && !chunkResolved; attempt++) {
+          try {
+            const chunkResult = await generateStructuredResult<ParsedCalendarEntry[]>({
+              ai,
+              contents: chunkPrompt,
+              systemInstruction: sysInstruction,
+              responseSchema: calendarSchema,
+              normalizeResult: normalizeCalendarPayload,
+            });
+            if (chunkResult && chunkResult.length > 0) {
+              collected.push(...chunkResult);
+              chunkResolved = true;
+            } else {
+              break;
+            }
+          } catch (err) {
+            if (err instanceof GeminiServiceError && err.statusCode === 401) {
+              throw err;
+            }
+            if (
+              attempt === 0 &&
+              err instanceof GeminiServiceError &&
+              err.statusCode === 429
+            ) {
+              await sleep(2200);
+              continue;
+            }
+            if (!chunkErr) {
+              chunkErr = err instanceof Error ? err : new Error(String(err));
+            }
+            break;
+          }
+        }
+      }
+
+      if (!chunkResolved) {
+        const chunkFallback = fallbackParseCalendar(chunks[i], yearHint);
+        if (chunkFallback.length > 0) {
+          collected.push(...chunkFallback);
+        }
+      }
+    }
+
+    if (collected.length > 0) {
+      return { entries: deduplicateAndSortCalendarEntries(collected), error: chunkErr };
+    }
+
+    const fallbackEvents = fallbackParseCalendar(rawText, yearHint);
+    return { entries: fallbackEvents, error: chunkErr };
+  };
+
+  const extractViaPdfPageImages = async (
+    pdfBase64: string
+  ): Promise<{ entries: ParsedCalendarEntry[]; error: Error | null }> => {
+    const pageImages = await renderPdfPageImages(Buffer.from(pdfBase64, 'base64'), {
+      maxPages: 12,
+      scale: 1.75,
+    });
+    if (pageImages.length === 0) return { entries: [], error: null };
+
+    const collected: ParsedCalendarEntry[] = [];
+    const fallbackPages: RenderedPdfPageImage[] = [];
+    let visionError: Error | null = null;
+    let visionRateLimited = false;
+
+    for (let i = 0; i < pageImages.length; i++) {
+      const img = pageImages[i];
+      if (!hasAnyAiKey || visionRateLimited) {
+        fallbackPages.push(img);
+        continue;
+      }
+
+      if (i > 0) {
+        await sleep(600);
+      }
+      const pageLabel =
+        pageImages.length > 1
+          ? `page ${img.pageNumber} of ${pageImages.length} of this full-year academic calendar`
+          : 'this academic calendar page';
+
+      try {
+        const pageResult = await generateStructuredResult<ParsedCalendarEntry[]>({
+          ai,
+          contents: {
+            parts: [
+              { inlineData: { mimeType: img.mimeType, data: img.base64Data } },
+              { text: buildCalendarPrompt(pageLabel) },
+            ],
+          },
+          systemInstruction: sysInstruction,
+          responseSchema: calendarSchema,
+          normalizeResult: normalizeCalendarPayload,
+        });
+        if (pageResult && pageResult.length > 0) {
+          collected.push(...pageResult);
+        } else {
+          fallbackPages.push(img);
+        }
+      } catch (err) {
+        if (err instanceof GeminiServiceError && err.statusCode === 401) {
+          throw err;
+        }
+        if (err instanceof GeminiServiceError && err.statusCode === 429) {
+          visionRateLimited = true;
+        }
+        if (!visionError) {
+          visionError = err instanceof Error ? err : new Error(String(err));
+        }
+        fallbackPages.push(img);
+      }
+    }
+
+    // Automatically recover every page that hit rate limits or returned empty via local OCR + separate text model bucket
+    if (fallbackPages.length > 0) {
+      const ocrPages = await runLocalOcrOnImages(fallbackPages);
+      if (ocrPages.length > 0) {
+        const ocrText = ocrPages.map((p) => `--- Page ${p.num} ---\n${p.text}`).join('\n\n');
+        const ocrResult = await extractViaTextChunks(ocrPages, ocrText);
+        if (ocrResult.entries.length > 0) {
+          collected.push(...ocrResult.entries);
+        } else if (!visionError && ocrResult.error) {
+          visionError = ocrResult.error;
+        }
+      }
+    }
+
+    if (collected.length > 0) {
+      return {
+        entries: deduplicateAndSortCalendarEntries(collected),
+        error: null,
+      };
+    }
+
+    return { entries: [], error: visionError };
+  };
+
+  // Text / Spreadsheet / Text-PDF path: chunk multi-page full-year documents so nothing is truncated
+  if (textSource && textSource.trim() && (!isPdf || pdfHasMeaningfulText)) {
+    const textResult = await extractViaTextChunks(pdfPages, textSource);
+    if (textResult.entries.length > 0) {
+      return textResult.entries;
+    }
+    firstAiError = textResult.error;
+
+    // If text-layer PDF yielded zero extractable events (e.g. visual grid/table PDF), render pages for Vision + OCR
+    if (isPdf && params.base64Data) {
+      const visionResult = await extractViaPdfPageImages(params.base64Data);
+      if (visionResult.entries.length > 0) {
+        return visionResult.entries;
+      }
+      if (!firstAiError && visionResult.error) {
+        firstAiError = visionResult.error;
+      }
+    }
+
+    if (firstAiError) {
+      if (firstAiError instanceof GeminiServiceError) throw firstAiError;
+      throw new GeminiServiceError(firstAiError.message, 500);
+    }
+  } else if (params.base64Data) {
+    // Scanned/image-only PDF: automatically render every page to PNG and extract via Vision (with local OCR fallback)
+    if (isPdf) {
+      const visionResult = await extractViaPdfPageImages(params.base64Data);
+      if (visionResult.entries.length > 0) {
+        return visionResult.entries;
+      }
+      if (visionResult.error) {
+        if (visionResult.error instanceof GeminiServiceError) throw visionResult.error;
+        throw new GeminiServiceError(visionResult.error.message, 500);
+      }
+    }
+
+    let imageVisionError: Error | null = null;
+    if (hasAnyAiKey) {
+      try {
+        const parts: Array<any> = [
+          {
+            inlineData: {
+              mimeType,
+              data: params.base64Data,
+            },
+          },
+          { text: buildCalendarPrompt('this academic calendar image/document') },
+        ];
+
+        const result = await generateStructuredResult<ParsedCalendarEntry[]>({
+          ai,
+          contents: { parts },
+          systemInstruction: sysInstruction,
+          responseSchema: calendarSchema,
+          normalizeResult: normalizeCalendarPayload,
+        });
+
+        if (result && result.length > 0) {
+          return deduplicateAndSortCalendarEntries(result);
+        }
+      } catch (err) {
+        if (err instanceof GeminiServiceError && err.statusCode === 401) {
+          throw err;
+        }
+        imageVisionError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+
+    // Direct image OCR fallback via tesseract.js -> Groq text models / date parser
+    if (mimeType.startsWith('image/')) {
+      const ocrPages = await runLocalOcrOnImages([{ pageNumber: 1, base64Data: params.base64Data }]);
+      if (ocrPages.length > 0) {
+        const ocrText = ocrPages.map((p) => p.text).join('\n\n');
+        const ocrResult = await extractViaTextChunks(ocrPages, ocrText);
+        if (ocrResult.entries.length > 0) {
+          return ocrResult.entries;
+        }
+        if (!imageVisionError && ocrResult.error) {
+          imageVisionError = ocrResult.error;
+        }
+      }
+    }
+
+    if (imageVisionError) {
+      if (imageVisionError instanceof GeminiServiceError) throw imageVisionError;
+      throw new GeminiServiceError(imageVisionError.message, 500);
+    }
+  } else {
+    throw new GeminiServiceError('No academic calendar file or text content was provided.', 400);
   }
 
-  // Fallback heuristic extraction if Gemini service is temporarily overloaded
-  if (textSource) {
-    const fallbackEvents = fallbackParseCalendar(textSource);
-    if (fallbackEvents.length > 0) {
-      return fallbackEvents;
-    }
-  }
-
-  // Guaranteed fallback default events so upload never fails
-  const todayISO = new Date().toISOString().slice(0, 10);
-  return [
-    {
-      title: 'Mid-Semester Examination',
-      eventType: 'internal_assessment',
-      startDate: todayISO,
-      endDate: todayISO,
-      affectsAttendance: false,
-      substituteDayOfWeek: null,
-      description: 'Parsed calendar event',
-    }
-  ];
+  throw new GeminiServiceError(
+    !hasAnyAiKey
+      ? 'No AI API key is configured. Add your Groq key (named "Groq" or "GROQ_API_KEY") or GEMINI_API_KEY in Settings > Secrets, or paste the calendar text.'
+      : isPdf && !pdfHasMeaningfulText
+      ? 'This PDF has no selectable text and automatic page image scanning found no readable calendar dates. Try uploading clearer PNG/JPG screenshots or pasting the text.'
+      : 'No calendar dates could be extracted from this file. Try uploading clearer page images or pasting the text directly.',
+    422
+  );
 }
 
 function normalizeTimeString(raw: string): string {
@@ -1557,7 +2633,9 @@ Rules:
 - If multiple subjects are mentioned on the same date (e.g. "skip Java and OS tomorrow"), emit separate entries for each subject on that date.
 - Only return dates that can be reasonably inferred from the text. If the text has no recognizable dates or days, return an empty entries array and explain briefly in summary.`;
 
+  const ai = getGeminiClient();
   const result = await generateStructuredResult<ParsedAbsencePlanResult>({
+    ai,
     contents: prompt,
     systemInstruction:
       'You are a precise academic absence-plan parser. Convert natural-language student leave requests into exact dated tracker entries matching their enrolled subjects and local calendar.',
