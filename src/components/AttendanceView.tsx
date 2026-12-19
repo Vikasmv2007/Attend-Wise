@@ -50,6 +50,7 @@ export function AttendanceView({
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
   const [showAddSubject, setShowAddSubject] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Subject form state
@@ -83,6 +84,7 @@ export function AttendanceView({
 
   const openAddSubject = () => {
     setErrorMsg(null);
+    setModalError(null);
     setEditingSubject(null);
     setSName('');
     setSCode('');
@@ -96,6 +98,7 @@ export function AttendanceView({
 
   const openEditSubject = (sub: Subject) => {
     setErrorMsg(null);
+    setModalError(null);
     setEditingSubject(sub);
     setSName(sub.name);
     setSCode(sub.code);
@@ -109,7 +112,11 @@ export function AttendanceView({
 
   const handleSaveSubject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sName.trim()) return;
+    if (!sName.trim()) {
+      setModalError('Subject name is required.');
+      return;
+    }
+    setModalError(null);
     setErrorMsg(null);
     setBusy(true);
     try {
@@ -140,7 +147,7 @@ export function AttendanceView({
       }
       setShowAddSubject(false);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save subject.');
+      setModalError(err instanceof Error ? err.message : 'Failed to save subject.');
     } finally {
       setBusy(false);
     }
@@ -663,6 +670,11 @@ export function AttendanceView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {modalError && (
+              <div className="p-2.5 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
+                {modalError}
+              </div>
+            )}
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-ink mb-1">
@@ -714,7 +726,9 @@ export function AttendanceView({
                     value={sConducted}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      setSConducted(Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0);
+                      const nextConducted = Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0;
+                      setSConducted(nextConducted);
+                      setSAttended((prev) => Math.min(nextConducted, prev));
                     }}
                     className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                   />
@@ -730,7 +744,10 @@ export function AttendanceView({
                     value={sAttended}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      setSAttended(Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0);
+                      const nextAttended = Number.isFinite(val)
+                        ? Math.min(sConducted, Math.max(0, Math.floor(val)))
+                        : 0;
+                      setSAttended(nextAttended);
                     }}
                     className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                   />

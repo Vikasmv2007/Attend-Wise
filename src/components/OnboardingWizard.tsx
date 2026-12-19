@@ -689,8 +689,12 @@ export function OnboardingWizard({
                         value={sub.conductedOffset}
                         onChange={(e) => {
                           const val = Number(e.target.value);
+                          const nextConducted = Number.isFinite(val)
+                            ? Math.max(0, Math.floor(val))
+                            : 0;
                           updateSubject(sub.id, {
-                            conductedOffset: Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0,
+                            conductedOffset: nextConducted,
+                            attendedOffset: Math.min(nextConducted, sub.attendedOffset),
                           });
                         }}
                         className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
@@ -708,7 +712,9 @@ export function OnboardingWizard({
                         onChange={(e) => {
                           const val = Number(e.target.value);
                           updateSubject(sub.id, {
-                            attendedOffset: Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0,
+                            attendedOffset: Number.isFinite(val)
+                              ? Math.min(sub.conductedOffset, Math.max(0, Math.floor(val)))
+                              : 0,
                           });
                         }}
                         className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"

@@ -174,7 +174,7 @@ export function AbsencePlannerView({
     abortControllerRef.current?.abort('cancelled');
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 68000);
+    const timeoutId = window.setTimeout(() => controller.abort('timeout'), 120000);
 
     setParseError(null);
     setSaveSuccessMsg(null);

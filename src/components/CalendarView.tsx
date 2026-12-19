@@ -410,6 +410,7 @@ export function CalendarView({
             <button
               type="button"
               onClick={() => {
+                setModalError(null);
                 setImportDraftRows([]);
                 setModalMode('import_calendar');
               }}
@@ -1002,10 +1003,15 @@ export function CalendarView({
                           description: r.description,
                         }));
                       if (valid.length === 0) return;
+                      setModalError(null);
                       setImportingEvents(true);
                       try {
                         await onImportAcademicEvents(valid);
                         setModalMode('none');
+                      } catch (err: unknown) {
+                        setModalError(
+                          err instanceof Error ? err.message : 'Failed to save imported events.'
+                        );
                       } finally {
                         setImportingEvents(false);
                       }

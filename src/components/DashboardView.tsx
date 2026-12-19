@@ -69,6 +69,7 @@ export function DashboardView({
   locationEnabled,
 }: Props) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [markError, setMarkError] = useState<string | null>(null);
 
   const handleMark = async (
     sess: CalendarSessionInstance,
@@ -76,8 +77,11 @@ export function DashboardView({
     method: 'manual' | 'location_assisted' = 'manual'
   ) => {
     setBusyKey(sess.key);
+    setMarkError(null);
     try {
       await onMarkAttendance(sess, status, method);
+    } catch (err: unknown) {
+      setMarkError(err instanceof Error ? err.message : 'Failed to save attendance update.');
     } finally {
       setBusyKey(null);
     }
@@ -156,6 +160,20 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {markError && (
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md flex items-center justify-between gap-2">
+          <span>{markError}</span>
+          <button
+            type="button"
+            onClick={() => setMarkError(null)}
+            aria-label="Dismiss attendance error"
+            className="text-crit/80 hover:text-crit"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Location-Assisted Confirmation Banner */}
       {locationPromptSession && (

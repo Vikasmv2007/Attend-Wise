@@ -415,8 +415,14 @@ apiRouter.put('/calendar-events/:id', async (req: AuthRequest, res: Response) =>
         isISODate(b.startDate) && b.endDate < b.startDate ? b.startDate : b.endDate;
     }
     if (typeof b.affectsAttendance === 'boolean') updates.affectsAttendance = b.affectsAttendance;
-    if (b.substituteDayOfWeek === null || Number.isInteger(b.substituteDayOfWeek)) {
-      updates.substituteDayOfWeek = b.substituteDayOfWeek;
+    if (b.substituteDayOfWeek === null || b.substituteDayOfWeek === '') {
+      updates.substituteDayOfWeek = null;
+    } else if (
+      b.substituteDayOfWeek !== undefined &&
+      Number.isInteger(Number(b.substituteDayOfWeek))
+    ) {
+      const subDow = Number(b.substituteDayOfWeek);
+      updates.substituteDayOfWeek = Math.min(6, Math.max(0, subDow));
     }
     if (typeof b.description === 'string') updates.description = b.description.slice(0, 400);
 

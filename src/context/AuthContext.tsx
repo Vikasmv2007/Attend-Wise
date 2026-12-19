@@ -47,7 +47,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const message =
         err instanceof Error ? err.message : 'Unable to sign in with Google. Please try again.';
       if (message.includes('auth/unauthorized-domain') || message.includes('popup') || message.includes('cancelled')) {
-        setAuthError('Domain authorization restriction on this preview URL. Click "Continue in Demo Mode" below for instant access!');
+        setAuthError('Domain authorization restriction on this preview URL. Click "Open demo mode" below for instant access.');
       } else {
         setAuthError(message);
       }

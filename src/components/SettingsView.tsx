@@ -176,8 +176,10 @@ export function SettingsView({
       const a = document.createElement('a');
       a.href = url;
       a.download = `attendwise-backup-${getLocalTodayISO()}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setStatusMsg('Backup JSON downloaded.');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to export backup');
@@ -222,16 +224,21 @@ export function SettingsView({
   };
 
   const requestBrowserNotifications = async () => {
+    setErrorMsg(null);
     if (typeof Notification === 'undefined') {
       setErrorMsg('Browser notifications are not supported on this device.');
       return;
     }
-    const perm = await Notification.requestPermission();
-    setStatusMsg(
-      perm === 'granted'
-        ? 'Browser push notifications enabled.'
-        : 'Notification permission not granted; in-app alerts remain active.'
-    );
+    try {
+      const perm = await Notification.requestPermission();
+      setStatusMsg(
+        perm === 'granted'
+          ? 'Browser push notifications enabled.'
+          : 'Notification permission not granted; in-app alerts remain active.'
+      );
+    } catch {
+      setErrorMsg('Browser notification prompts are blocked in this preview window.');
+    }
   };
 
   return (
