@@ -841,12 +841,53 @@ export function simulateAbsenceTrackerPlan(
 }
 
 
+export function isLabSession(
+  sess: Pick<CalendarSessionInstance, 'sessionType' | 'subjectName' | 'subjectCode'>
+): boolean {
+  if (sess.sessionType === 'lab') return true;
+  const name = (sess.subjectName || '').toLowerCase();
+  const code = (sess.subjectCode || '').toLowerCase();
+  return /\b(lab|laboratory|practical|workshop)\b/.test(name) || /\blab\b/.test(code);
+}
+
+export function inferSubjectCredits(name: string, code: string = ''): number {
+  const combined = `${name} ${code}`.toLowerCase();
+  if (
+    /\b(1[\s-]?credit|one[\s-]?credit|scr|nss|ncc|yoga|sports|physical\s+education|uhv|aec)\b/.test(
+      combined
+    )
+  ) {
+    return 1;
+  }
+  return 3;
+}
+
+export function isOneCreditSubject(subject: Pick<Subject, 'credits'> | undefined): boolean {
+  return (subject?.credits ?? 3) === 1;
+}
+
 export interface FreeDayCandidate {
   date: string;
   dayName: string;
-  reason: 'holiday' | 'non_working_day' | 'attendance_safe_day' | 'caution_day';
+  reason:
+    | 'holiday'
+    | 'non_working_day'
+    | 'attendance_safe_day'
+    | 'blocked_one_credit'
+    | 'blocked_lab'
+    | 'caution_day';
+  eligibleForProductivityLeave: boolean;
   scheduledClassCount: number;
   safeToSkipAll: boolean;
+  hasOneCredit: boolean;
+  hasLab: boolean;
+  hasTimetableConfigured: boolean;
+  oneCreditSubjectNames: string[];
+  labSubjectNames: string[];
+  atRiskSubjectNames: string[];
+  uninitializedSubjectNames: string[];
+  minAfterSkipPct: number | null;
+  blockReasonText: string | null;
   subjectNames: string[];
   existingProductivityCount: number;
 }
@@ -864,28 +905,133 @@ export function findProductivityDays(
       : maxEnd;
   const dates = eachDateInRange(start, end);
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const subjectMap = new Map(input.subjects.map((s) => [s.id, s]));
+  const hasTimetableConfigured = input.subjects.length > 0 && input.timetableSlots.length > 0;
+  const forecasts = computeSubjectForecasts(input);
+  const baseTotals = forecasts.reduce(
+    (acc, f) => {
+      acc.conducted += f.conducted;
+      acc.attended += f.attended;
+      return acc;
+    },
+    { conducted: 0, attended: 0 }
+  );
+  const minOverallThreshold = Math.max(75, input.defaultMinAttendance || 75);
 
   return dates.map((d) => {
     const sim = simulateDayAbsence(d, input);
     const prodCount = productivityEvents.filter((p) => p.date === d).length;
     const dow = getDayOfWeek(d);
 
+    const activeClasses = sim.scheduledClasses.filter((c) => c.status !== 'cancelled');
+    const oneCreditSubjectNames = Array.from(
+      new Set(
+        activeClasses
+          .filter((c) => isOneCreditSubject(subjectMap.get(c.subjectId)))
+          .map((c) => c.subjectName)
+      )
+    );
+    const labSubjectNames = Array.from(
+      new Set(activeClasses.filter((c) => isLabSession(c)).map((c) => c.subjectName))
+    );
+
+    const uninitializedSubjectNames = sim.subjectImpacts
+      .filter((s) => s.currentConducted <= 0)
+      .map((s) => s.subjectName);
+
+    // Rule 3: Attendance MUST stay >= 75% (and >= subject custom threshold) both immediately & semester-end
+    const atRiskSubjectNames = sim.subjectImpacts
+      .filter((s) => {
+        const floor = Math.max(75, s.requiredPercentage);
+        return (
+          s.currentConducted <= 0 ||
+          s.immediateIfMissedPct + EPSILON < floor ||
+          s.projectedIfAbsentPct + EPSILON < floor
+        );
+      })
+      .map((s) => s.subjectName);
+
+    const totalSessionsOnDay = sim.subjectImpacts.reduce((sum, s) => sum + s.sessionsOnDay, 0);
+    const overallAfterSkipPct =
+      baseTotals.conducted + totalSessionsOnDay > 0
+        ? (baseTotals.attended / (baseTotals.conducted + totalSessionsOnDay)) * 100
+        : null;
+    const overallKeeps75 =
+      baseTotals.conducted > 0 &&
+      overallAfterSkipPct !== null &&
+      overallAfterSkipPct + EPSILON >= minOverallThreshold;
+
+    const minAfterSkipPct =
+      sim.subjectImpacts.length > 0
+        ? Math.min(...sim.subjectImpacts.map((s) => Math.min(s.immediateIfMissedPct, s.projectedIfAbsentPct)))
+        : overallAfterSkipPct;
+
+    const hasOneCredit = oneCreditSubjectNames.length > 0;
+    const hasLab = labSubjectNames.length > 0;
+
     let reason: FreeDayCandidate['reason'] = 'caution_day';
-    if (sim.isHoliday) {
+    let eligibleForProductivityLeave = false;
+    let blockReasonText: string | null = null;
+
+    if (sim.isHoliday && activeClasses.length === 0) {
       reason = 'holiday';
-    } else if (!sim.isWorkingDay || sim.scheduledClasses.length === 0) {
-      reason = 'non_working_day';
-    } else if (sim.allSafeImmediate && sim.allSafeSemester) {
+      eligibleForProductivityLeave = true;
+    } else if (activeClasses.length === 0) {
+      if (sim.isWorkingDay && !hasTimetableConfigured) {
+        reason = 'caution_day';
+        eligibleForProductivityLeave = false;
+        blockReasonText =
+          'Set up your subjects and weekly timetable before claiming a college working day as free.';
+      } else {
+        reason = 'non_working_day';
+        eligibleForProductivityLeave = true;
+      }
+    } else if (hasOneCredit) {
+      reason = 'blocked_one_credit';
+      eligibleForProductivityLeave = false;
+      blockReasonText = `Blocked by 1-credit subject: ${oneCreditSubjectNames.join(', ')}.`;
+    } else if (hasLab) {
+      reason = 'blocked_lab';
+      eligibleForProductivityLeave = false;
+      blockReasonText = `Blocked by lab session: ${labSubjectNames.join(', ')}.`;
+    } else if (
+      uninitializedSubjectNames.length === 0 &&
+      atRiskSubjectNames.length === 0 &&
+      overallKeeps75 &&
+      sim.allSafeImmediate &&
+      sim.allSafeSemester
+    ) {
       reason = 'attendance_safe_day';
+      eligibleForProductivityLeave = true;
+    } else {
+      reason = 'caution_day';
+      eligibleForProductivityLeave = false;
+      if (uninitializedSubjectNames.length > 0) {
+        blockReasonText = `No baseline classes logged yet for ${uninitializedSubjectNames.join(', ')} — cannot confirm ≥75% attendance.`;
+      } else if (atRiskSubjectNames.length > 0) {
+        blockReasonText = `Skipping drops ${atRiskSubjectNames.join(', ')} below ${minOverallThreshold}% attendance.`;
+      } else {
+        blockReasonText = `Overall attendance drops below ${minOverallThreshold}% if skipped.`;
+      }
     }
 
     return {
       date: d,
       dayName: dayNames[dow],
       reason,
-      scheduledClassCount: sim.scheduledClasses.filter((c) => c.status !== 'cancelled').length,
-      safeToSkipAll: sim.allSafeImmediate && sim.allSafeSemester,
-      subjectNames: Array.from(new Set(sim.scheduledClasses.map((c) => c.subjectName))),
+      eligibleForProductivityLeave,
+      scheduledClassCount: activeClasses.length,
+      safeToSkipAll: eligibleForProductivityLeave,
+      hasOneCredit,
+      hasLab,
+      hasTimetableConfigured,
+      oneCreditSubjectNames,
+      labSubjectNames,
+      atRiskSubjectNames,
+      uninitializedSubjectNames,
+      minAfterSkipPct,
+      blockReasonText,
+      subjectNames: Array.from(new Set(activeClasses.map((c) => c.subjectName))),
       existingProductivityCount: prodCount,
     };
   });

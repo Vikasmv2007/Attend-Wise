@@ -8,6 +8,7 @@ import {
   computeSafeConsecutiveSkipsNow,
   computeSubjectForecasts,
   EngineInput,
+  findProductivityDays,
   getEffectiveSessionsForDate,
   simulateAbsenceTrackerPlan,
   simulateDayAbsence,
@@ -22,6 +23,7 @@ function makeBaseInput(overrides: Partial<EngineInput> = {}): EngineInput {
       code: 'CS301',
       instructor: 'Dr. Rao',
       color: '#2563EB',
+      credits: 3,
       minAttendance: null,
       conductedOffset: 40,
       attendedOffset: 32,
@@ -32,6 +34,7 @@ function makeBaseInput(overrides: Partial<EngineInput> = {}): EngineInput {
       code: 'CS302',
       instructor: 'Prof. Nair',
       color: '#0D9488',
+      credits: 3,
       minAttendance: null,
       conductedOffset: 35,
       attendedOffset: 24,
@@ -42,6 +45,7 @@ function makeBaseInput(overrides: Partial<EngineInput> = {}): EngineInput {
       code: 'CS303',
       instructor: 'Dr. Patel',
       color: '#7C3AED',
+      credits: 3,
       minAttendance: 80, // Subject-specific rule
       conductedOffset: 30,
       attendedOffset: 25,
@@ -107,6 +111,7 @@ test('No classes conducted yet never falsely reports attendance-safe', () => {
         code: 'CS401',
         instructor: '',
         color: '#2563EB',
+        credits: 3,
         minAttendance: null,
         conductedOffset: 0,
         attendedOffset: 0,
@@ -356,4 +361,100 @@ test('simulateAbsenceTrackerPlan computes cumulative multi-day impact, skips hol
   assert.equal(cnImpact.additionalMissedClasses, 0);
 });
 
+test('findProductivityDays strictly blocks 1-credit subjects, labs, days below 75%, extra classes on weekends, and unconfigured working days', () => {
+  const subjects: Subject[] = [
+    {
+      id: 1,
+      name: 'Data Structures',
+      code: 'CS301',
+      instructor: 'Prof. A',
+      color: '#2563EB',
+      credits: 4,
+      minAttendance: null,
+      conductedOffset: 20,
+      attendedOffset: 18, // 90% - plenty above 75%
+    },
+    {
+      id: 2,
+      name: 'Social Connect and Responsibility',
+      code: 'SCR101',
+      instructor: 'Prof. B',
+      color: '#10B981',
+      credits: 1, // Rule 1: 1-credit subject!
+      minAttendance: null,
+      conductedOffset: 20,
+      attendedOffset: 20, // 100%, yet MUST still be blocked!
+    },
+    {
+      id: 3,
+      name: 'Python Programming Lab',
+      code: 'CSL302',
+      instructor: 'Prof. C',
+      color: '#FCA709',
+      credits: 2,
+      minAttendance: null,
+      conductedOffset: 20,
+      attendedOffset: 20,
+    },
+  ];
 
+  // Reference 2026-12-07 (Mon): Java/DS only (90%) -> safe
+  // Tue 2026-12-08: 1-credit subject scheduled -> blocked_one_credit
+  // Wed 2026-12-09: Lab scheduled -> blocked_lab
+  // Sun 2026-12-13: manual extra class -> NEVER Free Day!
+  const timetableSlots: TimetableSlot[] = [
+    { id: 1, subjectId: 1, dayOfWeek: 1, startTime: '09:00', endTime: '10:00', room: 'A1', sessionType: 'lecture' },
+    { id: 2, subjectId: 2, dayOfWeek: 2, startTime: '10:00', endTime: '11:00', room: 'A2', sessionType: 'lecture' },
+    { id: 3, subjectId: 3, dayOfWeek: 3, startTime: '14:00', endTime: '16:00', room: 'L1', sessionType: 'lab' },
+  ];
+
+  const input = makeBaseInput({
+    subjects,
+    timetableSlots,
+    attendanceRecords: [
+      {
+        id: 500,
+        subjectId: 1,
+        slotId: null,
+        date: '2026-12-13', // Sunday extra class
+        startTime: '10:00',
+        endTime: '11:00',
+        status: 'upcoming',
+        verificationMethod: 'manual',
+        notes: 'Extra Sunday class',
+      },
+    ],
+  });
+
+  const days = findProductivityDays(input, [], 7);
+  const mon = days.find((d) => d.date === '2026-12-07')!;
+  const tue = days.find((d) => d.date === '2026-12-08')!;
+  const wed = days.find((d) => d.date === '2026-12-09')!;
+  const thu = days.find((d) => d.date === '2026-12-10')!;
+  const sun = days.find((d) => d.date === '2026-12-13')!;
+
+  assert.equal(mon.reason, 'attendance_safe_day');
+  assert.equal(mon.eligibleForProductivityLeave, true);
+
+  assert.equal(tue.reason, 'blocked_one_credit');
+  assert.equal(tue.eligibleForProductivityLeave, false);
+  assert.equal(tue.hasOneCredit, true);
+
+  assert.equal(wed.reason, 'blocked_lab');
+  assert.equal(wed.eligibleForProductivityLeave, false);
+  assert.equal(wed.hasLab, true);
+
+  assert.equal(thu.reason, 'non_working_day');
+  assert.equal(thu.eligibleForProductivityLeave, true);
+
+  // Sunday has an upcoming extra class -> must NEVER show as non_working_day / Free Day!
+  assert.notEqual(sun.reason, 'non_working_day');
+  assert.equal(sun.scheduledClassCount, 1);
+
+  // When no timetable is configured yet, college working days must NOT falsely be marked Free Day
+  const unconfigured = makeBaseInput({ subjects: [], timetableSlots: [] });
+  const unconfDays = findProductivityDays(unconfigured, [], 3);
+  const unconfMon = unconfDays.find((d) => d.date === '2026-12-07')!;
+  assert.equal(unconfMon.reason, 'caution_day');
+  assert.equal(unconfMon.eligibleForProductivityLeave, false);
+});

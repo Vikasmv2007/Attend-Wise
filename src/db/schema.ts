@@ -83,6 +83,7 @@ export const subjects = pgTable('subjects', {
   code: text('code').default('').notNull(),
   instructor: text('instructor').default('').notNull(),
   color: text('color').default('#2563EB').notNull(),
+  credits: integer('credits').default(3).notNull(),
   minAttendance: doublePrecision('min_attendance'),
   conductedOffset: integer('conducted_offset').default(0).notNull(),
   attendedOffset: integer('attended_offset').default(0).notNull(),

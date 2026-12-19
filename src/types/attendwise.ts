@@ -90,6 +90,7 @@ export interface Subject {
   code: string;
   instructor: string;
   color: string;
+  credits?: number;
   minAttendance: number | null;
   conductedOffset: number;
   attendedOffset: number;

@@ -48,10 +48,17 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { CalendarView } from './components/CalendarView.tsx';
 import { AttendanceView } from './components/AttendanceView.tsx';
 import { AbsencePlannerView } from './components/AbsencePlannerView.tsx';
-import { ProductivityView } from './components/ProductivityView.tsx';
+import { GoogleCalendarSyncRequest, ProductivityView } from './components/ProductivityView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { ThemeToggle } from './components/ThemeToggle.tsx';
+import {
+  createGoogleCalendarEvent,
+  GoogleCalendarAuthError,
+  GoogleCalendarEventItem,
+  listGoogleCalendarEvents,
+  updateGoogleCalendarEvent,
+} from './lib/googleCalendar.ts';
 
 type NavTab =
   | 'dashboard'
@@ -83,8 +90,42 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
+function getCalendarSyncBounds(todayDate: string): { timeMin: string; timeMax: string } {
+  const [y, m] = todayDate.split('-').map(Number);
+  const startMonth = `${y}-${String(m).padStart(2, '0')}-01`;
+  const endNextMonthDate = new Date(Date.UTC(y, m + 1, 0));
+  const endNextMonth = `${endNextMonthDate.getUTCFullYear()}-${String(
+    endNextMonthDate.getUTCMonth() + 1
+  ).padStart(2, '0')}-${String(endNextMonthDate.getUTCDate()).padStart(2, '0')}`;
+  return { timeMin: startMonth, timeMax: endNextMonth };
+}
+
+function classifyImportedCategory(title: string): 'coding' | 'project' | 'hackathon' | 'learning' | 'goal' {
+  const lower = title.toLowerCase();
+  if (/hackathon|hack\b/.test(lower)) return 'hackathon';
+  if (/project|sprint|build/.test(lower)) return 'project';
+  if (/workshop|seminar|meetup|talk|conference|bootcamp|study/.test(lower)) return 'learning';
+  if (/coding|code|dsa|leetcode/.test(lower)) return 'coding';
+  return 'goal';
+}
+
 function AttendWiseShell() {
-  const { user, isDemoUser, loading: authLoading, authError, signInWithGoogle, signInAsDemoUser, logout, getToken } = useAuth();
+  const {
+    user,
+    isDemoUser,
+    loading: authLoading,
+    authError,
+    googleAccessToken,
+    calendarConnected,
+    calendarError,
+    signInWithGoogle,
+    connectGoogleCalendar,
+    clearGoogleCalendarToken,
+    clearCalendarError,
+    signInAsDemoUser,
+    logout,
+    getToken,
+  } = useAuth();
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -93,6 +134,15 @@ function AttendWiseShell() {
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [forceOnboarding, setForceOnboarding] = useState(false);
   const [showLanding, setShowLanding] = useState(false);
+
+  // Two-way Google Calendar sync state
+  const [googleCalendarEvents, setGoogleCalendarEvents] = useState<GoogleCalendarEventItem[]>([]);
+  const [syncingCalendar, setSyncingCalendar] = useState(false);
+  const [lastCalendarSyncAt, setLastCalendarSyncAt] = useState<string | null>(null);
+  const [calendarSyncMessage, setCalendarSyncMessage] = useState<string | null>(null);
+  const [pendingCalendarRequest, setPendingCalendarRequest] =
+    useState<GoogleCalendarSyncRequest | null>(null);
+  const [confirmingCalendarWrite, setConfirmingCalendarWrite] = useState(false);
 
   const [locationPromptSession, setLocationPromptSession] =
     useState<CalendarSessionInstance | null>(null);
@@ -127,8 +177,192 @@ function AttendWiseShell() {
     } else {
       setWorkspace(null);
       setShowLanding(false);
+      setGoogleCalendarEvents([]);
+      setLastCalendarSyncAt(null);
+      setCalendarSyncMessage(null);
     }
   }, [user, fetchWorkspace]);
+
+  const syncWithGoogleCalendar = useCallback(
+    async (tokenOverride?: string) => {
+      const token = tokenOverride || googleAccessToken;
+      if (!token) return;
+      clearCalendarError();
+      setSyncingCalendar(true);
+      setCalendarSyncMessage(null);
+      try {
+        const { timeMin, timeMax } = getCalendarSyncBounds(todayDate);
+        const gcalItems = await listGoogleCalendarEvents(token, timeMin, timeMax);
+        setGoogleCalendarEvents(gcalItems);
+
+        const existingProds = workspace?.productivityEvents || [];
+        const byId = new Map(existingProds.map((p) => [p.id, p]));
+        let updatedCount = 0;
+        let importedCount = 0;
+
+        for (const g of gcalItems) {
+          const matched =
+            (g.attendwiseProdId ? byId.get(g.attendwiseProdId) : undefined) ||
+            existingProds.find((p) => p.notes.includes(`[GCal:${g.id}]`));
+
+          if (matched) {
+            const targetStart = g.isAllDay ? matched.startTime : g.startTime;
+            const targetEnd = g.isAllDay ? matched.endTime : g.endTime;
+            const changed =
+              g.summary !== matched.title ||
+              g.date !== matched.date ||
+              targetStart !== matched.startTime ||
+              targetEnd !== matched.endTime ||
+              g.completedInCalendar !== matched.completed;
+
+            if (changed) {
+              await apiRequest(`/api/productivity/${matched.id}`, getToken, {
+                method: 'PUT',
+                body: JSON.stringify({
+                  title: g.summary,
+                  date: g.date,
+                  startTime: targetStart,
+                  endTime: targetEnd,
+                  completed: g.completedInCalendar,
+                }),
+              });
+              updatedCount++;
+            }
+          } else if (g.summary && g.summary !== 'Untitled Event') {
+            // Import newly added Google Calendar events directly into AttendWise
+            const alreadyByKey = existingProds.some(
+              (p) => p.date === g.date && p.title.toLowerCase().trim() === g.summary.toLowerCase().trim()
+            );
+            if (!alreadyByKey) {
+              const cleanedDesc = g.description.slice(0, 260);
+              const tag = `[GCal:${g.id}]`;
+              await apiRequest('/api/productivity', getToken, {
+                method: 'POST',
+                body: JSON.stringify({
+                  title: g.summary.slice(0, 140),
+                  category: classifyImportedCategory(g.summary),
+                  date: g.date,
+                  startTime: g.startTime || '18:00',
+                  endTime: g.endTime > g.startTime ? g.endTime : '19:30',
+                  completed: g.completedInCalendar,
+                  priority: 'medium',
+                  notes: [cleanedDesc, tag].filter(Boolean).join(' ').slice(0, 390),
+                }),
+              });
+              importedCount++;
+            }
+          }
+        }
+
+        if (updatedCount > 0 || importedCount > 0) {
+          await fetchWorkspace();
+        }
+        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setLastCalendarSyncAt(nowStr);
+        setCalendarSyncMessage(
+          `Synced ${gcalItems.length} Google Calendar event${gcalItems.length === 1 ? '' : 's'}` +
+            (importedCount > 0 ? ` · imported ${importedCount} new` : '') +
+            (updatedCount > 0 ? ` · updated ${updatedCount} edited` : '')
+        );
+      } catch (err: unknown) {
+        if (err instanceof GoogleCalendarAuthError) {
+          clearGoogleCalendarToken();
+        }
+        setCalendarSyncMessage(
+          err instanceof Error ? err.message : 'Unable to sync with Google Calendar.'
+        );
+      } finally {
+        setSyncingCalendar(false);
+      }
+    },
+    [
+      googleAccessToken,
+      todayDate,
+      workspace?.productivityEvents,
+      getToken,
+      fetchWorkspace,
+      clearGoogleCalendarToken,
+      clearCalendarError,
+    ]
+  );
+
+  const handleConnectGoogleCalendar = useCallback(async () => {
+    const token = await connectGoogleCalendar();
+    if (token) {
+      await syncWithGoogleCalendar(token);
+    }
+  }, [connectGoogleCalendar, syncWithGoogleCalendar]);
+
+  const handleConfirmGoogleCalendarWrite = useCallback(async () => {
+    if (!pendingCalendarRequest) return;
+    setConfirmingCalendarWrite(true);
+    try {
+      let token = googleAccessToken;
+      if (!token) {
+        token = await connectGoogleCalendar();
+      }
+      if (!token) {
+        return;
+      }
+
+      if (pendingCalendarRequest.mode === 'update' && pendingCalendarRequest.gcalEventId) {
+        await updateGoogleCalendarEvent(token, pendingCalendarRequest.gcalEventId, {
+          title: pendingCalendarRequest.title,
+          date: pendingCalendarRequest.date,
+          startTime: pendingCalendarRequest.startTime,
+          endTime: pendingCalendarRequest.endTime,
+          description: pendingCalendarRequest.description,
+          completed: pendingCalendarRequest.completed,
+        });
+      } else {
+        const createdGcal = await createGoogleCalendarEvent(token, {
+          title: pendingCalendarRequest.title,
+          date: pendingCalendarRequest.date,
+          startTime: pendingCalendarRequest.startTime,
+          endTime: pendingCalendarRequest.endTime,
+          description: pendingCalendarRequest.description,
+          attendwiseProdId: pendingCalendarRequest.attendwiseProdId,
+          completed: pendingCalendarRequest.completed,
+        });
+        if (pendingCalendarRequest.attendwiseProdId) {
+          const existing = workspace?.productivityEvents.find(
+            (p) => p.id === pendingCalendarRequest.attendwiseProdId
+          );
+          if (existing && !existing.notes.includes(`[GCal:${createdGcal.id}]`)) {
+            await apiRequest(`/api/productivity/${existing.id}`, getToken, {
+              method: 'PUT',
+              body: JSON.stringify({
+                notes: `${existing.notes} [GCal:${createdGcal.id}]`.trim().slice(0, 390),
+              }),
+            });
+          }
+        }
+      }
+
+      setPendingCalendarRequest(null);
+      await syncWithGoogleCalendar(token);
+      setCalendarSyncMessage(
+        `Saved "${pendingCalendarRequest.title}" (${pendingCalendarRequest.date}) to Google Calendar.`
+      );
+    } catch (err: unknown) {
+      if (err instanceof GoogleCalendarAuthError) {
+        clearGoogleCalendarToken();
+      }
+      setCalendarSyncMessage(
+        err instanceof Error ? err.message : 'Failed to update Google Calendar.'
+      );
+    } finally {
+      setConfirmingCalendarWrite(false);
+    }
+  }, [
+    pendingCalendarRequest,
+    googleAccessToken,
+    connectGoogleCalendar,
+    workspace?.productivityEvents,
+    getToken,
+    syncWithGoogleCalendar,
+    clearGoogleCalendarToken,
+  ]);
 
   const handleEnterDemo = useCallback(async () => {
     setShowLanding(false);
@@ -889,6 +1123,11 @@ function AttendWiseShell() {
               attendanceRecords={workspace.attendanceRecords}
               plannedAbsences={workspace.plannedAbsences}
               productivityEvents={workspace.productivityEvents}
+              googleCalendarEvents={googleCalendarEvents}
+              calendarConnected={calendarConnected}
+              syncingCalendar={syncingCalendar}
+              onConnectGoogleCalendar={handleConnectGoogleCalendar}
+              onSyncGoogleCalendar={() => syncWithGoogleCalendar()}
               workingDays={workspace.profile.workingDays}
               semesterStartDate={workspace.profile.semesterStartDate}
               semesterEndDate={workspace.profile.semesterEndDate}
@@ -1026,12 +1265,62 @@ function AttendWiseShell() {
             <ProductivityView
               engineInput={engineInput}
               productivityEvents={workspace.productivityEvents}
+              googleCalendarEvents={googleCalendarEvents}
+              calendarConnected={calendarConnected}
+              syncingCalendar={syncingCalendar}
+              lastCalendarSyncAt={lastCalendarSyncAt}
+              calendarError={calendarError}
+              calendarSyncMessage={calendarSyncMessage}
+              onConnectGoogleCalendar={handleConnectGoogleCalendar}
+              onSyncGoogleCalendar={() => syncWithGoogleCalendar()}
+              onRequestGoogleCalendarSync={(req) => setPendingCalendarRequest(req)}
+              onAskAgent={async (payload) => {
+                const res = await apiRequest<{
+                  reply: string;
+                  executedActions: Array<{ type: string; summary: string }>;
+                  blockedActions: Array<{ type: string; reason: string }>;
+                  pendingCalendarSyncs: Array<{
+                    title: string;
+                    date: string;
+                    startTime: string;
+                    endTime: string;
+                    notes: string;
+                    productivityId?: number;
+                  }>;
+                }>('/api/productivity/agent', getToken, {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                if (res.executedActions && res.executedActions.length > 0) {
+                  await fetchWorkspace();
+                }
+                return res;
+              }}
+              onSearchLiveEvents={async (payload) => {
+                return apiRequest('/api/productivity/search-events', getToken, {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+              }}
+              onMarkSafeLeave={async (targetDate, reason) => {
+                await apiRequest('/api/planned-absences', getToken, {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    date: targetDate,
+                    subjectId: null,
+                    slotId: null,
+                    reason,
+                  }),
+                });
+                await fetchWorkspace();
+              }}
               onCreateProductivity={async (payload) => {
-                await apiRequest('/api/productivity', getToken, {
+                const created = await apiRequest<ProductivityEvent>('/api/productivity', getToken, {
                   method: 'POST',
                   body: JSON.stringify(payload),
                 });
                 await fetchWorkspace();
+                return created;
               }}
               onToggleComplete={async (ev) => {
                 await apiRequest(`/api/productivity/${ev.id}`, getToken, {
@@ -1067,6 +1356,89 @@ function AttendWiseShell() {
           )}
         </main>
       </div>
+
+      {/* Mandatory Confirmation Dialog before mutating Google Calendar */}
+      {pendingCalendarRequest && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="aw-card-3d w-full max-w-md p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold text-ink">
+                  {pendingCalendarRequest.mode === 'update'
+                    ? 'Confirm Google Calendar Update'
+                    : 'Confirm Add to Google Calendar'}
+                </h3>
+                <p className="text-xs text-muted mt-0.5">
+                  Review event details before modifying your Google Primary Calendar.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={confirmingCalendarWrite}
+                onClick={() => setPendingCalendarRequest(null)}
+                className="p-1 text-muted hover:text-ink"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-md bg-subtle/70 border border-rule space-y-1.5 text-xs">
+              <div>
+                <span className="text-muted">Event:</span>{' '}
+                <span className="font-semibold text-ink">{pendingCalendarRequest.title}</span>
+              </div>
+              <div className="font-mono tabular-nums">
+                <span className="text-muted font-sans">Date &amp; Time:</span>{' '}
+                {pendingCalendarRequest.date} · {pendingCalendarRequest.startTime}–
+                {pendingCalendarRequest.endTime}
+              </div>
+              <div>
+                <span className="text-muted">Calendar:</span> Primary Google Calendar
+              </div>
+              {pendingCalendarRequest.completed !== undefined && (
+                <div>
+                  <span className="text-muted">Status:</span>{' '}
+                  {pendingCalendarRequest.completed ? 'Completed ([Done])' : 'Scheduled'}
+                </div>
+              )}
+              {pendingCalendarRequest.description && (
+                <div className="text-muted pt-1 break-words">
+                  {pendingCalendarRequest.description}
+                </div>
+              )}
+            </div>
+
+            {!calendarConnected && (
+              <p className="text-[11px] text-warn">
+                Confirming will open a Google sign-in popup to authorize Google Calendar access first.
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmingCalendarWrite}
+                onClick={() => setPendingCalendarRequest(null)}
+                className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={confirmingCalendarWrite}
+                onClick={handleConfirmGoogleCalendarWrite}
+                className="px-4 py-2 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+              >
+                {confirmingCalendarWrite
+                  ? 'Saving…'
+                  : pendingCalendarRequest.mode === 'update'
+                  ? 'Confirm & Update'
+                  : 'Confirm & Add Event'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

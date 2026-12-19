@@ -21,6 +21,7 @@ import {
   Subject,
   TimetableSlot,
 } from '../types/attendwise.ts';
+import { GoogleCalendarEventItem } from '../lib/googleCalendar.ts';
 import {
   addDays,
   eachDateInRange,
@@ -41,6 +42,11 @@ interface Props {
   attendanceRecords: AttendanceRecord[];
   plannedAbsences: PlannedAbsence[];
   productivityEvents: ProductivityEvent[];
+  googleCalendarEvents?: GoogleCalendarEventItem[];
+  calendarConnected?: boolean;
+  syncingCalendar?: boolean;
+  onConnectGoogleCalendar?: () => Promise<void>;
+  onSyncGoogleCalendar?: () => Promise<void>;
   workingDays: number[];
   semesterStartDate: string;
   semesterEndDate: string;
@@ -107,6 +113,11 @@ export function CalendarView({
   attendanceRecords,
   plannedAbsences,
   productivityEvents,
+  googleCalendarEvents = [],
+  calendarConnected = false,
+  syncingCalendar = false,
+  onConnectGoogleCalendar,
+  onSyncGoogleCalendar,
   workingDays,
   semesterStartDate,
   semesterEndDate,
@@ -234,6 +245,11 @@ export function CalendarView({
   const selectedProductivity = useMemo(
     () => productivityEvents.filter((p) => p.date === selectedDate),
     [productivityEvents, selectedDate]
+  );
+
+  const selectedGoogleEvents = useMemo(
+    () => googleCalendarEvents.filter((g) => g.date === selectedDate),
+    [googleCalendarEvents, selectedDate]
   );
 
   const headerTitle = useMemo(() => {
@@ -421,6 +437,22 @@ export function CalendarView({
             </button>
           )}
 
+          {onConnectGoogleCalendar && onSyncGoogleCalendar && (
+            <button
+              type="button"
+              disabled={syncingCalendar}
+              onClick={calendarConnected ? onSyncGoogleCalendar : onConnectGoogleCalendar}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-accent bg-accent-soft border border-accent/35 hover:bg-accent/15 rounded-md whitespace-nowrap disabled:opacity-50"
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              {syncingCalendar
+                ? 'Syncing GCal…'
+                : calendarConnected
+                ? 'Sync GCal'
+                : 'Connect GCal'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => openModal('academic')}
@@ -489,6 +521,7 @@ export function CalendarView({
                     (ev) => ev.startDate <= d && d <= ev.endDate
                   );
                   const prods = productivityEvents.filter((p) => p.date === d);
+                  const gcalEvents = googleCalendarEvents.filter((g) => g.date === d);
                   const isCurrentMonth = d.slice(0, 7) === cursorDate.slice(0, 7);
                   const isSelected = d === selectedDate;
                   const isToday = d === todayDate;
@@ -552,9 +585,17 @@ export function CalendarView({
                             {p.title}
                           </div>
                         ))}
-                        {sessions.length + dayEvents.length + prods.length > 3 && (
+                        {gcalEvents.slice(0, 1).map((g) => (
+                          <div
+                            key={g.id}
+                            className="px-1.5 py-0.5 rounded text-[10px] truncate bg-accent-soft text-accent border border-accent/35"
+                          >
+                            GCal: {g.summary}
+                          </div>
+                        ))}
+                        {sessions.length + dayEvents.length + prods.length + gcalEvents.length > 3 && (
                           <div className="text-[10px] text-muted pl-1 font-mono">
-                            +{sessions.length + dayEvents.length + prods.length - 3} more
+                            +{sessions.length + dayEvents.length + prods.length + gcalEvents.length - 3} more
                           </div>
                         )}
                       </div>
@@ -573,6 +614,7 @@ export function CalendarView({
                   (ev) => ev.startDate <= d && d <= ev.endDate
                 );
                 const prods = productivityEvents.filter((p) => p.date === d);
+                const gcalEvents = googleCalendarEvents.filter((g) => g.date === d);
                 const isSelected = d === selectedDate;
                 const dow = getDayOfWeek(d);
                 return (
@@ -635,9 +677,24 @@ export function CalendarView({
                       </div>
                     ))}
 
-                    {dayEvents.length === 0 && sessions.length === 0 && prods.length === 0 && (
-                      <p className="text-[11px] text-muted pt-2">Free day</p>
-                    )}
+                    {gcalEvents.map((g) => (
+                      <div
+                        key={g.id}
+                        className="p-1.5 rounded border border-accent/35 bg-accent-soft text-[11px] text-accent"
+                      >
+                        <div className="font-medium truncate">GCal: {g.summary}</div>
+                        <div className="font-mono text-[10px] opacity-80">
+                          {g.isAllDay ? 'All day' : `${g.startTime}–${g.endTime}`}
+                        </div>
+                      </div>
+                    ))}
+
+                    {dayEvents.length === 0 &&
+                      sessions.length === 0 &&
+                      prods.length === 0 &&
+                      gcalEvents.length === 0 && (
+                        <p className="text-[11px] text-muted pt-2">Free day</p>
+                      )}
                   </div>
                 );
               })}
@@ -681,7 +738,8 @@ export function CalendarView({
 
               {selectedSessions.length === 0 &&
               selectedAcademicEvents.length === 0 &&
-              selectedProductivity.length === 0 ? (
+              selectedProductivity.length === 0 &&
+              selectedGoogleEvents.length === 0 ? (
                 <div className="py-10 text-center text-xs text-muted">
                   No scheduled classes, holidays, or personal blocks on {selectedDate}.
                 </div>
@@ -772,6 +830,29 @@ export function CalendarView({
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
+                    </div>
+                  ))}
+                  {selectedGoogleEvents.map((g) => (
+                    <div
+                      key={g.id}
+                      className="p-3 rounded-md border border-accent/35 bg-accent-soft flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-ink">{g.summary}</div>
+                        <div className="text-[11px] text-accent font-mono">
+                          {g.isAllDay ? 'All day' : `${g.startTime}–${g.endTime}`} · Google Calendar
+                        </div>
+                      </div>
+                      {g.htmlLink && (
+                        <a
+                          href={g.htmlLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs text-accent hover:underline"
+                        >
+                          Open
+                        </a>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -936,6 +1017,35 @@ export function CalendarView({
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {selectedGoogleEvents.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-ink">Google Calendar Events</h4>
+              {selectedGoogleEvents.map((g) => (
+                <div
+                  key={g.id}
+                  className="p-3 rounded-md border border-accent/35 bg-accent-soft flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-ink truncate">{g.summary}</div>
+                    <div className="text-[11px] text-accent font-mono">
+                      {g.isAllDay ? 'All day' : `${g.startTime}–${g.endTime}`} · Google Calendar
+                    </div>
+                  </div>
+                  {g.htmlLink && (
+                    <a
+                      href={g.htmlLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] text-accent hover:underline shrink-0"
+                    >
+                      Open
+                    </a>
+                  )}
                 </div>
               ))}
             </div>

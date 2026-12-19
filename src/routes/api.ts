@@ -10,7 +10,14 @@ import {
   parseAbsencePlanText,
   parseAcademicCalendarDocument,
   parseTimetableDocument,
+  runProductivityAgent,
+  searchUpcomingEvents,
 } from '../lib/gemini.ts';
+import {
+  computeSubjectForecasts,
+  findProductivityDays,
+  type EngineInput,
+} from '../lib/attendanceEngine.ts';
 
 export const apiRouter = Router();
 
@@ -295,6 +302,10 @@ apiRouter.post('/onboarding/complete', async (req: AuthRequest, res: Response) =
             code: String(s.code || '').trim().slice(0, 32),
             instructor: String(s.instructor || '').trim().slice(0, 120),
             color: sanitizeColor(s.color),
+            credits:
+              typeof s.credits === 'number' && Number.isFinite(s.credits)
+                ? Math.min(10, Math.max(1, Math.round(s.credits)))
+                : 3,
             minAttendance: hasMin ? Math.min(100, Math.max(0, parsedMin)) : null,
             conductedOffset,
             attendedOffset,
@@ -370,6 +381,10 @@ apiRouter.post('/subjects', async (req: AuthRequest, res: Response) => {
       code: String(b.code || '').trim().slice(0, 32),
       instructor: String(b.instructor || '').trim().slice(0, 120),
       color: sanitizeColor(b.color),
+      credits:
+        typeof b.credits === 'number' && Number.isFinite(b.credits)
+          ? Math.min(10, Math.max(1, Math.round(b.credits)))
+          : 3,
       minAttendance: hasMin ? Math.min(100, Math.max(0, parsedMin)) : null,
       conductedOffset,
       attendedOffset,
@@ -392,6 +407,9 @@ apiRouter.put('/subjects/:id', async (req: AuthRequest, res: Response) => {
     if (typeof b.code === 'string') updates.code = b.code.trim().slice(0, 32);
     if (typeof b.instructor === 'string') updates.instructor = b.instructor.trim().slice(0, 120);
     if (typeof b.color === 'string') updates.color = sanitizeColor(b.color);
+    if (typeof b.credits === 'number' && Number.isFinite(b.credits)) {
+      updates.credits = Math.min(10, Math.max(1, Math.round(b.credits)));
+    }
     if (b.minAttendance === null || b.minAttendance === '') {
       updates.minAttendance = null;
     } else if (typeof b.minAttendance === 'number' && Number.isFinite(b.minAttendance)) {
@@ -915,6 +933,10 @@ apiRouter.post('/restore', async (req: AuthRequest, res: Response) => {
           code: String(s.code || '').trim().slice(0, 32),
           instructor: String(s.instructor || '').trim().slice(0, 120),
           color: sanitizeColor(s.color),
+          credits:
+            typeof s.credits === 'number' && Number.isFinite(s.credits)
+              ? Math.min(10, Math.max(1, Math.round(s.credits)))
+              : 3,
           minAttendance:
             typeof s.minAttendance === 'number' && Number.isFinite(s.minAttendance)
               ? Math.min(100, Math.max(0, s.minAttendance))
@@ -1116,6 +1138,196 @@ apiRouter.post('/parse-absence-plan', aiParseRateLimiter, async (req: AuthReques
     }
     console.error('Absence plan parsing error:', error);
     res.status(500).json({ error: 'Failed to parse typed absence plan' });
+  }
+});
+
+apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const b = isPlainObject(req.body) ? req.body : {};
+    const message = typeof b.message === 'string' ? b.message.trim() : '';
+    if (!message) {
+      return res.status(400).json({ error: 'Please type a message for the Productivity AI planner.' });
+    }
+    if (message.length > 2000) {
+      return res.status(400).json({ error: 'Message must be 2000 characters or fewer.' });
+    }
+
+    const referenceDate = isISODate(b.referenceDate)
+      ? b.referenceDate
+      : new Date().toISOString().slice(0, 10);
+
+    const history = Array.isArray(b.history)
+      ? b.history
+          .slice(-10)
+          .filter(
+            (h): h is { role: 'user' | 'assistant'; text: string } =>
+              isPlainObject(h) &&
+              (h.role === 'user' || h.role === 'assistant') &&
+              typeof h.text === 'string'
+          )
+          .map((h) => ({ role: h.role, text: h.text.slice(0, 1200) }))
+      : [];
+
+    const workspace = await repo.getUserWorkspace(req.dbUser!.id);
+    const engineInput: EngineInput = {
+      subjects: workspace.subjects,
+      timetableSlots: workspace.timetableSlots,
+      academicEvents: workspace.academicEvents,
+      attendanceRecords: workspace.attendanceRecords,
+      plannedAbsences: workspace.plannedAbsences,
+      workingDays: workspace.profile?.workingDays || [1, 2, 3, 4, 5],
+      defaultMinAttendance: Math.max(75, workspace.profile?.defaultMinAttendance || 75),
+      semesterStartDate: workspace.profile?.semesterStartDate || '',
+      semesterEndDate: workspace.profile?.semesterEndDate || '',
+      referenceDate,
+    };
+
+    const forecasts = computeSubjectForecasts(engineInput);
+    const upcomingDays = findProductivityDays(engineInput, workspace.productivityEvents, 45);
+    const dayLookup = new Map(upcomingDays.map((d) => [d.date, d]));
+
+    const agentOutput = await runProductivityAgent({
+      message,
+      history,
+      referenceDate,
+      defaultMinAttendance: engineInput.defaultMinAttendance,
+      subjects: forecasts.map((f) => ({
+        id: f.subject.id,
+        name: f.subject.name,
+        code: f.subject.code,
+        credits: f.subject.credits ?? 3,
+        currentPercentage: f.currentPercentage,
+        requiredPercentage: Math.max(75, f.requiredPercentage),
+        conducted: f.conducted,
+        attended: f.attended,
+        safeConsecutiveSkipsNow: f.safeConsecutiveSkipsNow,
+      })),
+      upcomingDays,
+      existingProductivity: workspace.productivityEvents.map((p) => ({
+        id: p.id,
+        title: p.title,
+        date: p.date,
+        startTime: p.startTime,
+        endTime: p.endTime,
+        category: p.category,
+        completed: p.completed,
+      })),
+    });
+
+    const executedActions: Array<{ type: string; summary: string; data?: unknown }> = [];
+    const blockedActions: Array<{ type: string; reason: string }> = [];
+    const pendingCalendarSyncs: Array<{
+      title: string;
+      date: string;
+      startTime: string;
+      endTime: string;
+      notes: string;
+      productivityId?: number;
+    }> = [];
+
+    for (const act of agentOutput.actions) {
+      if (act.type === 'create_productivity_block' && act.title && act.date) {
+        const created = await repo.createProductivityEvent(req.dbUser!.id, {
+          title: act.title,
+          category: act.category || 'coding',
+          date: act.date,
+          startTime: act.startTime || '18:00',
+          endTime: act.endTime || '19:30',
+          completed: false,
+          priority: act.priority || 'medium',
+          notes: act.notes || 'Planned by AttendWise AI Assistant',
+        });
+        executedActions.push({
+          type: 'create_productivity_block',
+          summary: `Added "${created.title}" on ${created.date} (${created.startTime}–${created.endTime})`,
+          data: created,
+        });
+        if (act.syncToGoogleCalendar) {
+          pendingCalendarSyncs.push({
+            title: created.title,
+            date: created.date,
+            startTime: created.startTime,
+            endTime: created.endTime,
+            notes: created.notes,
+            productivityId: created.id,
+          });
+        }
+      } else if (act.type === 'create_planned_absence' && act.date) {
+        const dayInfo = dayLookup.get(act.date);
+        // Strictly enforce all 3 rules before allowing a leave!
+        if (dayInfo && dayInfo.scheduledClassCount > 0 && !dayInfo.eligibleForProductivityLeave) {
+          blockedActions.push({
+            type: 'create_planned_absence',
+            reason:
+              dayInfo.blockReasonText ||
+              `Leave on ${act.date} blocked to protect your 1-credit, lab, and ≥75% attendance rules.`,
+          });
+          continue;
+        }
+        const createdAbsence = await repo.createPlannedAbsence(req.dbUser!.id, {
+          date: act.date,
+          subjectId: act.subjectId ?? null,
+          slotId: null,
+          reason: act.reason || 'Productivity sprint',
+          status: 'active',
+        });
+        if (createdAbsence) {
+          executedActions.push({
+            type: 'create_planned_absence',
+            summary: `Marked attendance-safe planned leave on ${act.date}`,
+            data: createdAbsence,
+          });
+        }
+      } else if (act.type === 'update_subject_credits' && act.subjectId && act.credits) {
+        const updatedSubj = await repo.updateSubject(req.dbUser!.id, act.subjectId, {
+          credits: act.credits,
+        });
+        if (updatedSubj) {
+          executedActions.push({
+            type: 'update_subject_credits',
+            summary: `Updated ${updatedSubj.name} to ${act.credits} credit${act.credits === 1 ? '' : 's'}`,
+            data: updatedSubj,
+          });
+        }
+      }
+    }
+
+    res.json({
+      reply: agentOutput.reply,
+      executedActions,
+      blockedActions,
+      pendingCalendarSyncs,
+    });
+  } catch (error: unknown) {
+    if (error instanceof GeminiServiceError) {
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
+    }
+    console.error('Productivity agent error:', error);
+    res.status(500).json({ error: 'Failed to process productivity planner request' });
+  }
+});
+
+apiRouter.post('/productivity/search-events', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const b = isPlainObject(req.body) ? req.body : {};
+    const referenceDate = isISODate(b.referenceDate)
+      ? b.referenceDate
+      : new Date().toISOString().slice(0, 10);
+    const topic = typeof b.topic === 'string' ? b.topic.slice(0, 200) : '';
+    const location = typeof b.location === 'string' ? b.location.slice(0, 120) : '';
+
+    const results = await searchUpcomingEvents({
+      referenceDate,
+      topic,
+      location,
+    });
+    res.json(results);
+  } catch (error: unknown) {
+    if (error instanceof GeminiServiceError) {
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
+    }
+    console.error('Live event search error:', error);
+    res.status(500).json({ error: 'Failed to search live events' });
   }
 });
 

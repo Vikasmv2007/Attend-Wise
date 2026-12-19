@@ -571,6 +571,7 @@ export async function saveOnboardingSetup(
       code: string;
       instructor: string;
       color: string;
+      credits?: number;
       minAttendance: number | null;
       conductedOffset: number;
       attendedOffset: number;
@@ -635,6 +636,7 @@ export async function saveOnboardingSetup(
             code: s.code || '',
             instructor: s.instructor || '',
             color: s.color || '#2563EB',
+            credits: typeof s.credits === 'number' ? Math.min(10, Math.max(1, Math.round(s.credits))) : 3,
             minAttendance: s.minAttendance ?? null,
             conductedOffset,
             attendedOffset,
@@ -654,6 +656,7 @@ export async function saveOnboardingSetup(
               code: '',
               instructor: '',
               color: '#2563EB',
+              credits: 3,
               minAttendance: null,
               conductedOffset: 0,
               attendedOffset: 0,
@@ -795,6 +798,10 @@ export async function restoreUserBackup(
             code: String(rawSubj.code || ''),
             instructor: String(rawSubj.instructor || ''),
             color: String(rawSubj.color || '#2563EB'),
+            credits:
+              typeof rawSubj.credits === 'number' && Number.isFinite(rawSubj.credits)
+                ? Math.min(10, Math.max(1, Math.round(rawSubj.credits)))
+                : 3,
             minAttendance:
               typeof rawSubj.minAttendance === 'number' ? rawSubj.minAttendance : null,
             conductedOffset: Math.max(0, Number(rawSubj.conductedOffset) || 0),

@@ -2741,3 +2741,516 @@ Rules:
   );
 }
 
+export interface ProductivityAgentAction {
+  type: 'create_productivity_block' | 'create_planned_absence' | 'update_subject_credits';
+  title?: string;
+  category?: string;
+  date?: string;
+  startTime?: string;
+  endTime?: string;
+  priority?: 'low' | 'medium' | 'high';
+  notes?: string;
+  reason?: string;
+  subjectId?: number | null;
+  credits?: number;
+  syncToGoogleCalendar?: boolean;
+}
+
+export interface ProductivityAgentResult {
+  reply: string;
+  actions: ProductivityAgentAction[];
+}
+
+export async function runProductivityAgent(params: {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  referenceDate: string;
+  defaultMinAttendance: number;
+  subjects: Array<{
+    id: number;
+    name: string;
+    code: string;
+    credits: number;
+    currentPercentage: number | null;
+    requiredPercentage: number;
+    conducted: number;
+    attended: number;
+    safeConsecutiveSkipsNow: number;
+  }>;
+  upcomingDays: Array<{
+    date: string;
+    dayName: string;
+    reason: string;
+    eligibleForProductivityLeave: boolean;
+    scheduledClassCount: number;
+    hasOneCredit: boolean;
+    hasLab: boolean;
+    oneCreditSubjectNames: string[];
+    labSubjectNames: string[];
+    atRiskSubjectNames: string[];
+    subjectNames: string[];
+  }>;
+  existingProductivity: Array<{
+    id: number;
+    title: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    category: string;
+    completed: boolean;
+  }>;
+}): Promise<ProductivityAgentResult> {
+  const cleanMessage = params.message.trim();
+  if (!cleanMessage) {
+    throw new GeminiServiceError('Please type a planning message for the assistant.', 400);
+  }
+
+  const minFloor = Math.max(75, params.defaultMinAttendance || 75);
+  const subjectsText =
+    params.subjects.length > 0
+      ? params.subjects
+          .map(
+            (s) =>
+              `- id=${s.id}: ${s.name}${s.code ? ` (${s.code})` : ''} | ${s.credits} credit${s.credits === 1 ? ' [STRICT: NEVER SKIP]' : ''} | current=${s.currentPercentage !== null ? `${s.currentPercentage.toFixed(1)}%` : 'no classes yet'} (${s.attended}/${s.conducted}) | req>=${Math.max(75, s.requiredPercentage)}% | safeSkipsNow=${s.safeConsecutiveSkipsNow}`
+          )
+          .join('\n')
+      : '(No subjects added yet)';
+
+  const daysText = params.upcomingDays
+    .slice(0, 30)
+    .map(
+      (d) =>
+        `- ${d.date} (${d.dayName}): status=${d.reason} | leaveEligible=${d.eligibleForProductivityLeave} | classes=${d.scheduledClassCount}${d.hasOneCredit ? ` | BLOCKED_1_CREDIT:[${d.oneCreditSubjectNames.join(',')}]` : ''}${d.hasLab ? ` | BLOCKED_LAB:[${d.labSubjectNames.join(',')}]` : ''}${d.atRiskSubjectNames.length > 0 ? ` | BELOW_${minFloor}%_RISK:[${d.atRiskSubjectNames.join(',')}]` : ''}${d.subjectNames.length > 0 ? ` | subjects:[${d.subjectNames.join(',')}]` : ''}`
+    )
+    .join('\n');
+
+  const existingProdText =
+    params.existingProductivity.length > 0
+      ? params.existingProductivity
+          .slice(0, 20)
+          .map((p) => `- ${p.date} ${p.startTime}-${p.endTime}: ${p.title} (${p.category}${p.completed ? ', done' : ''})`)
+          .join('\n')
+      : '(None yet)';
+
+  const historyText = params.history
+    .slice(-8)
+    .map((h) => `${h.role === 'user' ? 'Student' : 'Planner'}: ${h.text}`)
+    .join('\n');
+
+  const systemInstruction = `You are AttendWise Productivity Planner, a conversational AI student scheduling assistant.
+You ALWAYS obey the student's strict college attendance strategy:
+1. NEVER recommend taking a productivity leave / skipping classes on any day with a 1-credit subject (credits === 1).
+2. NEVER recommend taking a productivity leave / skipping classes on any day with a Lab session.
+3. Attendance MUST NEVER drop below ${minFloor}% (especially 75% dismissal threshold). If attendance is uninitialized or below ${minFloor}%, do NOT plan absences — schedule evening/after-class or non-working-day focus blocks instead.
+4. When the student tells you to plan/schedule something (e.g., coding sprint, project block, hackathon, study session, evening focus, marking a subject as 1 credit, or booking a safe leave day), actually emit the concrete action(s) in JSON "actions" so the app executes the plan immediately!
+
+Output ONLY a valid JSON object with:
+- "reply": Conversational, specific answer referencing exact dates, subjects, and attendance safety rules (2-4 concise sentences).
+- "actions": Array of actions to execute:
+  - Create focus/productivity block: { "type": "create_productivity_block", "title": string, "category": "coding"|"project"|"hackathon"|"learning"|"goal"|"other", "date": "YYYY-MM-DD", "startTime": "HH:MM", "endTime": "HH:MM", "priority": "low"|"medium"|"high", "notes": string, "syncToGoogleCalendar": boolean }
+  - Plan safe day off (ONLY when eligibleForProductivityLeave=true AND no 1-credit AND no lab AND keeps >=75%): { "type": "create_planned_absence", "date": "YYYY-MM-DD", "reason": string, "subjectId": null }
+  - Mark subject credit count if student specifies: { "type": "update_subject_credits", "subjectId": integer, "credits": integer }`;
+
+  const prompt = `Reference date (today): ${params.referenceDate}
+
+Student Subjects & Attendance Status:
+${subjectsText}
+
+Upcoming 30-Day Availability & Rules Audit:
+${daysText}
+
+Existing Productivity Schedule:
+${existingProdText}
+
+${historyText ? `Recent Conversation:\n${historyText}\n\n` : ''}Current Student Request:
+"${cleanMessage}"`;
+
+  const responseSchema = {
+    type: 'object',
+    properties: {
+      reply: { type: 'string' },
+      actions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string' },
+            title: { type: 'string' },
+            category: { type: 'string' },
+            date: { type: 'string' },
+            startTime: { type: 'string' },
+            endTime: { type: 'string' },
+            priority: { type: 'string' },
+            notes: { type: 'string' },
+            reason: { type: 'string' },
+            subjectId: { type: 'integer' },
+            credits: { type: 'integer' },
+            syncToGoogleCalendar: { type: 'boolean' },
+          },
+          required: ['type'],
+        },
+      },
+    },
+    required: ['reply', 'actions'],
+  };
+
+  const normalizeAgentPayload = (rawParsed: unknown): ProductivityAgentResult | null => {
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) return null;
+    const obj = rawParsed as Record<string, unknown>;
+    const reply = String(obj.reply || '').trim();
+    if (!reply) return null;
+
+    const rawActions = Array.isArray(obj.actions) ? obj.actions : [];
+    const actions: ProductivityAgentAction[] = [];
+
+    for (const rawAct of rawActions) {
+      if (!rawAct || typeof rawAct !== 'object') continue;
+      const act = rawAct as Record<string, unknown>;
+      const type = String(act.type || '');
+      if (type === 'create_productivity_block') {
+        const title = String(act.title || '').trim().slice(0, 140);
+        const date = normalizeDateString(String(act.date || ''), Number(params.referenceDate.slice(0, 4)) || 2026);
+        if (!title || !date) continue;
+        const startTime = normalizeTimeString(String(act.startTime || '18:00'));
+        let endTime = normalizeTimeString(String(act.endTime || '19:30'));
+        if (endTime <= startTime) {
+          const [sh, sm] = startTime.split(':').map(Number);
+          endTime = `${String(Math.min(23, (sh || 18) + 1)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+        }
+        const catRaw = String(act.category || 'coding').toLowerCase();
+        const category = ['coding', 'project', 'hackathon', 'learning', 'goal', 'other'].includes(catRaw)
+          ? catRaw
+          : 'coding';
+        const prioRaw = String(act.priority || 'medium').toLowerCase();
+        const priority: 'low' | 'medium' | 'high' =
+          prioRaw === 'high' || prioRaw === 'low' ? prioRaw : 'medium';
+
+        actions.push({
+          type: 'create_productivity_block',
+          title,
+          category,
+          date,
+          startTime,
+          endTime,
+          priority,
+          notes: String(act.notes || '').trim().slice(0, 400),
+          syncToGoogleCalendar: Boolean(act.syncToGoogleCalendar),
+        });
+      } else if (type === 'create_planned_absence') {
+        const date = normalizeDateString(String(act.date || ''), Number(params.referenceDate.slice(0, 4)) || 2026);
+        if (!date) continue;
+        actions.push({
+          type: 'create_planned_absence',
+          date,
+          reason: String(act.reason || 'Planned productivity sprint').trim().slice(0, 200),
+          subjectId:
+            typeof act.subjectId === 'number' && Number.isInteger(act.subjectId) && act.subjectId > 0
+              ? act.subjectId
+              : null,
+        });
+      } else if (type === 'update_subject_credits') {
+        const subjectId = Number(act.subjectId);
+        const credits = Number(act.credits);
+        if (Number.isInteger(subjectId) && subjectId > 0 && Number.isFinite(credits)) {
+          actions.push({
+            type: 'update_subject_credits',
+            subjectId,
+            credits: Math.min(10, Math.max(1, Math.round(credits))),
+          });
+        }
+      }
+    }
+
+    return { reply, actions };
+  };
+
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction: systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: responseSchema,
+          },
+          store: false,
+        }),
+        45000
+      );
+      const rawText = (interaction.output_text ?? '').trim();
+      const parsed = normalizeAgentPayload(extractJsonObjectOrArray(rawText));
+      if (parsed) return parsed;
+    } catch (err) {
+      const groqKey = getGroqApiKey();
+      if (!groqKey) {
+        const parsedErr = parseUpstreamError(err);
+        throw new GeminiServiceError(parsedErr.message, parsedErr.code);
+      }
+      console.warn('Gemini Interactions agent fallback to Groq:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  const groqKey = getGroqApiKey();
+  if (groqKey) {
+    const rawText = await callGroqAPI(prompt, systemInstruction);
+    const parsed = normalizeAgentPayload(extractJsonObjectOrArray(rawText));
+    if (parsed) return parsed;
+    throw new GeminiServiceError('The AI assistant returned an unexpected format. Please rephrase your request.', 500);
+  }
+
+  throw new GeminiServiceError(
+    'No Gemini or Groq API key is configured in Settings > Secrets for the Productivity Assistant.',
+    503
+  );
+}
+
+export interface DiscoveredWebEvent {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  venue: string;
+  organizer: string;
+  mode: 'online' | 'in-person' | 'hybrid';
+  category: 'hackathon' | 'coding' | 'learning' | 'project';
+  applyUrl: string;
+  description: string;
+  monthLabel: string;
+}
+
+export interface EventSearchResult {
+  events: DiscoveredWebEvent[];
+  sources: Array<{ url: string; title?: string }>;
+  windowLabel: string;
+}
+
+export async function searchUpcomingEvents(params: {
+  referenceDate: string;
+  topic?: string;
+  location?: string;
+}): Promise<EventSearchResult> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new GeminiServiceError(
+      'Live browser event search uses Google Search grounding via GEMINI_API_KEY. Configure GEMINI_API_KEY in Settings > Secrets to search upcoming events.',
+      503
+    );
+  }
+
+  const refDate = /^\d{4}-\d{2}-\d{2}$/.test(params.referenceDate)
+    ? params.referenceDate
+    : new Date().toISOString().slice(0, 10);
+  const refObj = new Date(`${refDate}T00:00:00Z`);
+  const nextMonthObj = new Date(Date.UTC(refObj.getUTCFullYear(), refObj.getUTCMonth() + 1, 1));
+  const nextMonthEndObj = new Date(Date.UTC(refObj.getUTCFullYear(), refObj.getUTCMonth() + 2, 0));
+
+  const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  const thisMonthName = `${monthNames[refObj.getUTCMonth()]} ${refObj.getUTCFullYear()}`;
+  const nextMonthName = `${monthNames[nextMonthObj.getUTCMonth()]} ${nextMonthObj.getUTCFullYear()}`;
+  const windowEndISO = nextMonthEndObj.toISOString().slice(0, 10);
+
+  const topicStr = params.topic?.trim() || 'coding hackathons, developer meetups, AI workshops, and tech student events';
+  const locStr = params.location?.trim() || 'Online and India / global student events';
+
+  const searchPrompt = `Search the live web for real upcoming EVENING or weekend student tech events, hackathons, coding competitions, and workshops happening between ${refDate} and ${windowEndISO} (${thisMonthName} and ${nextMonthName}).
+Focus query: "${topicStr}" (${locStr}).
+Prefer evening hours (17:00 to 21:30) or online/weekend student hackathons & workshops so a college student can attend without hurting daytime attendance.
+
+Return ONLY valid JSON:
+{
+  "events": [
+    {
+      "title": "Exact official event name",
+      "date": "YYYY-MM-DD (must fall between ${refDate} and ${windowEndISO})",
+      "startTime": "HH:MM (24h, default evening like 18:00 if evening/flexible)",
+      "endTime": "HH:MM (24h, e.g. 20:30)",
+      "venue": "Venue name or Online platform (e.g. Zoom / Bengaluru / Devpost)",
+      "organizer": "Organizer or community name",
+      "mode": "online" | "in-person" | "hybrid",
+      "category": "hackathon" | "coding" | "learning" | "project",
+      "applyUrl": "Exact direct https:// registration or official event URL from search results",
+      "description": "1-2 sentence summary of what the event covers and why it's useful"
+    }
+  ]
+}
+
+CRITICAL RULES:
+- Every event MUST be a real event found via Google Search with an authentic https:// registration/event URL (never invent example.com or fake URLs).
+- Cover both ${thisMonthName} and ${nextMonthName} when available (aim for 6-10 real upcoming events).`;
+
+  try {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: searchPrompt,
+        system_instruction:
+          'You are a live web event scout for college students. Use Google Search to find real upcoming evening tech events, hackathons, and workshops with verified registration URLs.',
+        tools: [{ type: 'google_search' }],
+        store: false,
+      }),
+      55000
+    );
+
+    const sources: Array<{ url: string; title?: string }> = [];
+    const seenUrls = new Set<string>();
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
+                seenUrls.add(ann.url);
+                sources.push({ url: ann.url, title: ann.title });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let rawText = (interaction.output_text ?? '').trim();
+    let parsed = extractJsonObjectOrArray(rawText);
+
+    // If grounded model answered in markdown prose instead of raw JSON, run a fast structured JSON pass over its grounded response + real citation URLs
+    const hasEventsArray =
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Array.isArray((parsed as Record<string, unknown>).events);
+
+    if (!hasEventsArray && !Array.isArray(parsed)) {
+      const structuringInteraction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: `Extract the discovered upcoming events into strict JSON using ONLY events and URLs present below.\n\nGrounded Text:\n${rawText}\n\nVerified Citation URLs:\n${sources.map((s) => `- ${s.title || 'Link'}: ${s.url}`).join('\n')}`,
+          system_instruction: 'Convert the provided web search summary and verified URLs into clean event JSON without inventing any dates or links.',
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                events: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      title: { type: 'string' },
+                      date: { type: 'string' },
+                      startTime: { type: 'string' },
+                      endTime: { type: 'string' },
+                      venue: { type: 'string' },
+                      organizer: { type: 'string' },
+                      mode: { type: 'string' },
+                      category: { type: 'string' },
+                      applyUrl: { type: 'string' },
+                      description: { type: 'string' },
+                    },
+                    required: ['title', 'date', 'applyUrl'],
+                  },
+                },
+              },
+              required: ['events'],
+            },
+          },
+          store: false,
+        }),
+        30000
+      );
+      rawText = (structuringInteraction.output_text ?? '').trim();
+      parsed = extractJsonObjectOrArray(rawText);
+    }
+
+    const rawEvents = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).events)
+      ? ((parsed as Record<string, unknown>).events as unknown[])
+      : [];
+
+    const events: DiscoveredWebEvent[] = [];
+    const refYear = refObj.getUTCFullYear();
+
+    for (let i = 0; i < rawEvents.length; i++) {
+      const item = rawEvents[i];
+      if (!item || typeof item !== 'object') continue;
+      const ev = item as Record<string, unknown>;
+      const title = String(ev.title || '').trim().slice(0, 140);
+      if (!title) continue;
+
+      const date = normalizeDateString(String(ev.date || ''), refYear);
+      if (!date || date < refDate || date > windowEndISO) continue;
+
+      let applyUrl = String(ev.applyUrl || ev.url || '').trim();
+      if (!/^https?:\/\//i.test(applyUrl)) {
+        // Try matching a real url_citation source by title words
+        const lowerTitle = title.toLowerCase();
+        const matchedSource = sources.find((s) =>
+          lowerTitle.split(/\s+/).some((w) => w.length > 3 && (s.title || s.url).toLowerCase().includes(w))
+        );
+        applyUrl = matchedSource?.url || sources[0]?.url || '';
+      }
+      if (!/^https?:\/\//i.test(applyUrl)) continue;
+
+      const startTime = normalizeTimeString(String(ev.startTime || '18:00'));
+      let endTime = normalizeTimeString(String(ev.endTime || '20:30'));
+      if (endTime <= startTime) {
+        const [sh, sm] = startTime.split(':').map(Number);
+        endTime = `${String(Math.min(23, (sh || 18) + 2)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+      }
+
+      const modeRaw = String(ev.mode || 'online').toLowerCase();
+      const mode: DiscoveredWebEvent['mode'] =
+        modeRaw.includes('in') || modeRaw.includes('offline')
+          ? 'in-person'
+          : modeRaw.includes('hybrid')
+          ? 'hybrid'
+          : 'online';
+
+      const catRaw = String(ev.category || 'hackathon').toLowerCase();
+      const category: DiscoveredWebEvent['category'] =
+        catRaw === 'coding' || catRaw === 'learning' || catRaw === 'project'
+          ? catRaw
+          : 'hackathon';
+
+      const evMonthIdx = Number(date.slice(5, 7)) - 1;
+      const evYear = date.slice(0, 4);
+
+      events.push({
+        id: `web-${date}-${i}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 12)}`,
+        title,
+        date,
+        startTime,
+        endTime,
+        venue: String(ev.venue || (mode === 'online' ? 'Online' : 'Venue TBA')).trim().slice(0, 100),
+        organizer: String(ev.organizer || '').trim().slice(0, 100),
+        mode,
+        category,
+        applyUrl,
+        description: String(ev.description || '').trim().slice(0, 260),
+        monthLabel: `${monthNames[evMonthIdx] || ''} ${evYear}`.trim(),
+      });
+    }
+
+    events.sort((a, b) => a.date.localeCompare(b.date));
+
+    return {
+      events,
+      sources,
+      windowLabel: `${thisMonthName} & ${nextMonthName}`,
+    };
+  } catch (err) {
+    if (err instanceof GeminiServiceError) throw err;
+    const parsedErr = parseUpstreamError(err);
+    throw new GeminiServiceError(parsedErr.message, parsedErr.code);
+  }
+}
+
+

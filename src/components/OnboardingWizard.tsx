@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Home, Loader2, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
-import { getLocalTodayISO, addDays } from '../lib/attendanceEngine.ts';
+import { getLocalTodayISO, addDays, inferSubjectCredits } from '../lib/attendanceEngine.ts';
 import {
   AcademicEvent,
   AcademicEventType,
@@ -25,6 +25,7 @@ interface DraftSubject {
   code: string;
   instructor: string;
   color: string;
+  credits: number;
   minAttendance: string; // empty = default
   conductedOffset: number;
   attendedOffset: number;
@@ -102,6 +103,7 @@ export function OnboardingWizard({
           code: s.code,
           instructor: s.instructor,
           color: s.color || SUBJECT_PALETTE[0],
+          credits: s.credits ?? inferSubjectCredits(s.name, s.code),
           minAttendance:
             s.minAttendance !== null && s.minAttendance !== undefined
               ? String(s.minAttendance)
@@ -116,6 +118,7 @@ export function OnboardingWizard({
             code: '',
             instructor: '',
             color: SUBJECT_PALETTE[0],
+            credits: 3,
             minAttendance: '',
             conductedOffset: 0,
             attendedOffset: 0,
@@ -170,6 +173,7 @@ export function OnboardingWizard({
         code: '',
         instructor: '',
         color: SUBJECT_PALETTE[prev.length % SUBJECT_PALETTE.length],
+        credits: 3,
         minAttendance: '',
         conductedOffset: 0,
         attendedOffset: 0,
@@ -244,6 +248,7 @@ export function OnboardingWizard({
               code: inc.code,
               instructor: inc.instructor,
               color: SUBJECT_PALETTE[nextList.length % SUBJECT_PALETTE.length],
+              credits: inferSubjectCredits(inc.name, inc.code),
               minAttendance: '',
               conductedOffset: 0,
               attendedOffset: 0,
@@ -305,6 +310,7 @@ export function OnboardingWizard({
           instructor: row.instructor || '',
           color:
             SUBJECT_PALETTE[(explicitSubjects.length + extraFromTimetable.length) % SUBJECT_PALETTE.length],
+          credits: inferSubjectCredits(trimmed, row.subjectCode || ''),
           minAttendance: '',
           conductedOffset: 0,
           attendedOffset: 0,
@@ -357,6 +363,7 @@ export function OnboardingWizard({
               code: s.code.trim(),
               instructor: s.instructor.trim(),
               color: s.color,
+              credits: Math.min(10, Math.max(1, Math.round(Number(s.credits) || 3))),
               minAttendance:
                 trimmedMin === '' || !Number.isFinite(parsedMin)
                   ? null
@@ -759,7 +766,23 @@ export function OnboardingWizard({
                     </div>
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] font-medium text-muted mb-1">
-                        Min % (Optional)
+                        Credits
+                      </label>
+                      <select
+                        value={sub.credits}
+                        onChange={(e) => updateSubject(sub.id, { credits: Number(e.target.value) })}
+                        className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
+                      >
+                        <option value={1}>1 Cr (Strict)</option>
+                        <option value={2}>2 Cr</option>
+                        <option value={3}>3 Cr</option>
+                        <option value={4}>4 Cr</option>
+                        <option value={5}>5 Cr</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
+                        Min %
                       </label>
                       <input
                         type="number"
@@ -767,8 +790,8 @@ export function OnboardingWizard({
                         max={100}
                         value={sub.minAttendance}
                         onChange={(e) => updateSubject(sub.id, { minAttendance: e.target.value })}
-                        placeholder={`${defaultMinAttendance}%`}
-                        className="w-full px-2.5 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
+                        placeholder={`${defaultMinAttendance}`}
+                        className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
                       />
                     </div>
                     <div className="sm:col-span-1 flex items-center justify-between sm:justify-end gap-2">

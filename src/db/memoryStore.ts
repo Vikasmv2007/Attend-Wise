@@ -138,6 +138,7 @@ export function memCreateSubject(userId: number, data: Omit<typeof subjects.$inf
     code: data.code ?? '',
     instructor: data.instructor ?? '',
     color: data.color ?? '#2563EB',
+    credits: typeof data.credits === 'number' && Number.isFinite(data.credits) ? Math.min(10, Math.max(1, Math.round(data.credits))) : 3,
     minAttendance: data.minAttendance ?? null,
     conductedOffset: data.conductedOffset ?? 0,
     attendedOffset: data.attendedOffset ?? 0,
@@ -473,6 +474,7 @@ export function memSaveOnboardingSetup(
       code: string;
       instructor: string;
       color: string;
+      credits?: number;
       minAttendance: number | null;
       conductedOffset: number;
       attendedOffset: number;
@@ -523,6 +525,7 @@ export function memSaveOnboardingSetup(
       code: s.code || '',
       instructor: s.instructor || '',
       color: s.color || '#2563EB',
+      credits: typeof s.credits === 'number' ? s.credits : 3,
       minAttendance: s.minAttendance ?? null,
       conductedOffset,
       attendedOffset,
@@ -538,6 +541,7 @@ export function memSaveOnboardingSetup(
         code: '',
         instructor: '',
         color: '#2563EB',
+        credits: 3,
         minAttendance: null,
         conductedOffset: 0,
         attendedOffset: 0,
@@ -648,6 +652,7 @@ export function memRestoreUserBackup(
       code: String(rawSubj.code || ''),
       instructor: String(rawSubj.instructor || ''),
       color: String(rawSubj.color || '#2563EB'),
+      credits: typeof rawSubj.credits === 'number' ? rawSubj.credits : 3,
       minAttendance: typeof rawSubj.minAttendance === 'number' ? rawSubj.minAttendance : null,
       conductedOffset: Math.max(0, Number(rawSubj.conductedOffset) || 0),
       attendedOffset: Math.max(0, Number(rawSubj.attendedOffset) || 0),

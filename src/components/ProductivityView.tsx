@@ -1,16 +1,117 @@
 import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, Code2, Compass, Plus, Rocket, Trash2 } from 'lucide-react';
+import {
+  Bot,
+  Calendar,
+  CalendarCheck,
+  Check,
+  CheckCircle2,
+  Code2,
+  Compass,
+  ExternalLink,
+  Globe,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import {
   EngineInput,
   findProductivityDays,
   simulateDayAbsence,
 } from '../lib/attendanceEngine.ts';
+import { GoogleCalendarEventItem } from '../lib/googleCalendar.ts';
 import { ProductivityCategory, ProductivityEvent } from '../types/attendwise.ts';
+
+export interface GoogleCalendarSyncRequest {
+  mode: 'create' | 'update';
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  description?: string;
+  attendwiseProdId?: number;
+  gcalEventId?: string;
+  completed?: boolean;
+}
+
+interface AgentExecutedAction {
+  type: string;
+  summary: string;
+}
+
+interface AgentBlockedAction {
+  type: string;
+  reason: string;
+}
+
+interface AgentPendingCalendarSync {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  notes: string;
+  productivityId?: number;
+}
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  executedActions?: AgentExecutedAction[];
+  blockedActions?: AgentBlockedAction[];
+  pendingCalendarSyncs?: AgentPendingCalendarSync[];
+}
+
+interface DiscoveredEventItem {
+  title: string;
+  organizer: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  location: string;
+  category: 'hackathon' | 'coding' | 'project' | 'learning';
+  applyUrl: string;
+  description: string;
+  monthBucket: 'this_month' | 'next_month';
+}
 
 interface Props {
   engineInput: EngineInput;
   productivityEvents: ProductivityEvent[];
-  onCreateProductivity: (payload: Omit<ProductivityEvent, 'id' | 'userId'>) => Promise<void>;
+  googleCalendarEvents: GoogleCalendarEventItem[];
+  calendarConnected: boolean;
+  syncingCalendar: boolean;
+  lastCalendarSyncAt: string | null;
+  calendarError: string | null;
+  calendarSyncMessage: string | null;
+  onConnectGoogleCalendar: () => Promise<void>;
+  onSyncGoogleCalendar: () => Promise<void>;
+  onRequestGoogleCalendarSync: (req: GoogleCalendarSyncRequest) => void;
+  onAskAgent: (payload: {
+    message: string;
+    history: Array<{ role: 'user' | 'assistant'; text: string }>;
+    referenceDate: string;
+  }) => Promise<{
+    reply: string;
+    executedActions: AgentExecutedAction[];
+    blockedActions: AgentBlockedAction[];
+    pendingCalendarSyncs: AgentPendingCalendarSync[];
+  }>;
+  onSearchLiveEvents: (payload: {
+    referenceDate: string;
+    topic: string;
+    location: string;
+  }) => Promise<{
+    events: DiscoveredEventItem[];
+    groundingSources: Array<{ title: string; url: string }>;
+    note?: string;
+  }>;
+  onMarkSafeLeave: (date: string, reason: string) => Promise<void>;
+  onCreateProductivity: (payload: Omit<ProductivityEvent, 'id' | 'userId'>) => Promise<ProductivityEvent | void>;
   onToggleComplete: (event: ProductivityEvent) => Promise<void>;
   onDeleteProductivity: (id: number) => Promise<void>;
 }
@@ -23,9 +124,32 @@ const CATEGORIES: Array<{ value: ProductivityCategory; label: string }> = [
   { value: 'goal', label: 'Personal Goal' },
 ];
 
+const STARTER_PROMPTS = [
+  'Which upcoming days are safe without touching 1-credit classes or labs?',
+  'Plan a 2-hour coding sprint on my next safe evening and sync to Google Calendar',
+  'Schedule project building this weekend while keeping attendance above 75%',
+];
+
+function extractApplyUrlFromNotes(notes: string): string | null {
+  const m = notes.match(/https?:\/\/[^\s\])>]+/);
+  return m ? m[0] : null;
+}
+
 export function ProductivityView({
   engineInput,
   productivityEvents,
+  googleCalendarEvents,
+  calendarConnected,
+  syncingCalendar,
+  lastCalendarSyncAt,
+  calendarError,
+  calendarSyncMessage,
+  onConnectGoogleCalendar,
+  onSyncGoogleCalendar,
+  onRequestGoogleCalendarSync,
+  onAskAgent,
+  onSearchLiveEvents,
+  onMarkSafeLeave,
   onCreateProductivity,
   onToggleComplete,
   onDeleteProductivity,
@@ -33,17 +157,48 @@ export function ProductivityView({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<ProductivityCategory>('coding');
   const [date, setDate] = useState(engineInput.referenceDate);
-  const [startTime, setStartTime] = useState('16:00');
-  const [endTime, setEndTime] = useState('18:00');
+  const [startTime, setStartTime] = useState('18:00');
+  const [endTime, setEndTime] = useState('20:00');
   const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
   const [notes, setNotes] = useState('');
   const [filterCat, setFilterCat] = useState<string>('all');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Conversational AI Planner Agent state
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      text: 'Tell me what coding sprint, hackathon, or project goal you want to plan. I enforce your 1-credit subject protection, lab rules, and ≥75% attendance requirement automatically.',
+    },
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [agentBusy, setAgentBusy] = useState(false);
+
+  // Live Browser Event Finder state
+  const [eventTopic, setEventTopic] = useState('AI hackathons, developer meetups, coding workshops');
+  const [eventLocation, setEventLocation] = useState('Bengaluru / Online');
+  const [searchingEvents, setSearchingEvents] = useState(false);
+  const [discoveredEvents, setDiscoveredEvents] = useState<DiscoveredEventItem[]>([]);
+  const [groundingSources, setGroundingSources] = useState<Array<{ title: string; url: string }>>([]);
+  const [eventSearchNote, setEventSearchNote] = useState<string | null>(null);
+  const [hasSearchedEvents, setHasSearchedEvents] = useState(false);
 
   const freeDays = useMemo(
     () => findProductivityDays(engineInput, productivityEvents, 21),
     [engineInput, productivityEvents]
+  );
+
+  const freeDayMap = useMemo(
+    () => new Map(freeDays.map((d) => [d.date, d])),
+    [freeDays]
+  );
+
+  const selectedDayRuleInfo = useMemo(
+    () => freeDayMap.get(date) || findProductivityDays({ ...engineInput, referenceDate: date }, productivityEvents, 0)[0],
+    [date, freeDayMap, engineInput, productivityEvents]
   );
 
   const selectedDateImpact = useMemo(
@@ -51,10 +206,36 @@ export function ProductivityView({
     [date, engineInput]
   );
 
+  const gcalByDate = useMemo(() => {
+    const map = new Map<string, GoogleCalendarEventItem[]>();
+    for (const ev of googleCalendarEvents) {
+      const list = map.get(ev.date) || [];
+      list.push(ev);
+      map.set(ev.date, list);
+    }
+    return map;
+  }, [googleCalendarEvents]);
+
+  const gcalByProdId = useMemo(() => {
+    const map = new Map<number, GoogleCalendarEventItem>();
+    for (const g of googleCalendarEvents) {
+      if (g.attendwiseProdId) map.set(g.attendwiseProdId, g);
+    }
+    return map;
+  }, [googleCalendarEvents]);
+
   const filteredEvents = useMemo(() => {
     if (filterCat === 'all') return productivityEvents;
     return productivityEvents.filter((e) => e.category === filterCat);
   }, [productivityEvents, filterCat]);
+
+  const appliedKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of productivityEvents) {
+      set.add(`${p.date}|${p.title.toLowerCase().trim()}`);
+    }
+    return set;
+  }, [productivityEvents]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,15 +278,151 @@ export function ProductivityView({
     }
   };
 
+  const handleSendAgentMessage = async (overrideText?: string) => {
+    const text = (overrideText ?? chatInput).trim();
+    if (!text || agentBusy) return;
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text,
+    };
+    const nextHistory = [...chatMessages, userMsg]
+      .filter((m) => m.id !== 'welcome')
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    setChatMessages((prev) => [...prev, userMsg]);
+    if (!overrideText) setChatInput('');
+    setAgentBusy(true);
+    setErrorMsg(null);
+
+    try {
+      const result = await onAskAgent({
+        message: text,
+        history: nextHistory,
+        referenceDate: engineInput.referenceDate,
+      });
+      const assistantMsg: ChatMessage = {
+        id: `a-${Date.now()}`,
+        role: 'assistant',
+        text: result.reply,
+        executedActions: result.executedActions,
+        blockedActions: result.blockedActions,
+        pendingCalendarSyncs: result.pendingCalendarSyncs,
+      };
+      setChatMessages((prev) => [...prev, assistantMsg]);
+    } catch (err: unknown) {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          text:
+            err instanceof Error
+              ? `Could not process request: ${err.message}`
+              : 'Could not reach the AI planner right now.',
+        },
+      ]);
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleRunLiveEventSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSearchingEvents(true);
+    setErrorMsg(null);
+    setEventSearchNote(null);
+    try {
+      const res = await onSearchLiveEvents({
+        referenceDate: engineInput.referenceDate,
+        topic: eventTopic.trim() || 'tech hackathons and developer meetups',
+        location: eventLocation.trim() || 'Online',
+      });
+      setDiscoveredEvents(res.events || []);
+      setGroundingSources(res.groundingSources || []);
+      setEventSearchNote(res.note || null);
+      setHasSearchedEvents(true);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to search live events.');
+    } finally {
+      setSearchingEvents(false);
+    }
+  };
+
+  const handleApplyAndMarkGoing = async (ev: DiscoveredEventItem) => {
+    setErrorMsg(null);
+    setStatusNote(null);
+    setBusy(true);
+    try {
+      const safeNotes = `[Going] Applied via ${ev.applyUrl} · ${ev.location}${
+        ev.description ? ` — ${ev.description}` : ''
+      }`.slice(0, 390);
+      await onCreateProductivity({
+        title: ev.title,
+        category: ev.category || 'hackathon',
+        date: ev.date,
+        startTime: ev.startTime || '18:00',
+        endTime: ev.endTime || '20:30',
+        completed: false,
+        priority: 'high',
+        notes: safeNotes,
+      });
+      setDate(ev.date);
+      setStatusNote(`Marked "${ev.title}" as Going on ${ev.date} (${ev.startTime}–${ev.endTime}).`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to mark event as Going.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const thisMonthEvents = discoveredEvents.filter((e) => e.monthBucket === 'this_month');
+  const nextMonthEvents = discoveredEvents.filter((e) => e.monthBucket === 'next_month');
+  const selectedDayGcalEvents = gcalByDate.get(date) || [];
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold font-display text-ink tracking-tight">
-          Productivity &amp; Free-Day Planner
-        </h1>
-        <p className="text-xs text-muted mt-0.5">
-          Balance coding, projects, hackathons, and learning alongside your college timetable with clear attendance visibility.
-        </p>
+      {/* Header + Google Calendar Two-Way Sync Control */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold font-display text-ink tracking-tight">
+            Productivity &amp; Free-Day Planner
+          </h1>
+          <p className="text-xs text-muted mt-0.5">
+            Protects 1-credit courses, labs, and your ≥75% minimum threshold while syncing two-way with Google Calendar.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {calendarConnected ? (
+            <>
+              <span className="text-xs text-safe font-medium inline-flex items-center gap-1.5">
+                <CalendarCheck className="w-3.5 h-3.5" />
+                Google Calendar connected
+                {lastCalendarSyncAt ? ` · Synced ${lastCalendarSyncAt}` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={syncingCalendar}
+                onClick={onSyncGoogleCalendar}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium aw-btn-3d-secondary text-ink disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingCalendar ? 'animate-spin' : ''}`} />
+                {syncingCalendar ? 'Syncing…' : 'Sync Now (Two-Way)'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={onConnectGoogleCalendar}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold aw-btn-3d whitespace-nowrap"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              Connect Google Calendar
+            </button>
+          )}
+        </div>
       </div>
 
       {errorMsg && (
@@ -114,34 +431,72 @@ export function ProductivityView({
         </div>
       )}
 
-      {/* Free Day Explorer */}
+      {calendarError && (
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
+          {calendarError}
+        </div>
+      )}
+
+      {(calendarSyncMessage || statusNote) && (
+        <div className="p-3 text-xs text-safe bg-safe-soft border border-safe/30 rounded-md">
+          {statusNote || calendarSyncMessage}
+        </div>
+      )}
+
+      {/* 1. Rule-Protected 21-Day Availability Explorer */}
       <div className="aw-card-3d p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-ink flex items-center gap-2">
               <Compass className="w-4 h-4 text-accent" />
               Upcoming 21-Day Availability Explorer
             </h2>
             <p className="text-xs text-muted">
-              Click any date below to inspect its attendance impact and schedule a personal focus block.
+              Only days with zero 1-credit classes, zero labs, and ≥75% post-skip attendance qualify as safe off-days.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted">
-            <span>Holiday / Off Day</span>
-            <span>· Attendance-Safe</span>
-            <span>· Classes Active (Caution)</span>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
+            <span className="text-safe font-medium">Holiday / Off</span>
+            <span>·</span>
+            <span className="text-accent font-medium">Safe (≥75%)</span>
+            <span>·</span>
+            <span className="text-crit font-medium">1-Credit Blocked</span>
+            <span>·</span>
+            <span className="text-warn font-medium">Lab Blocked</span>
+            <span>·</span>
+            <span>Caution (&lt;75% / Unset)</span>
           </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
           {freeDays.map((day) => {
             const isSelected = day.date === date;
+            const gcalCount = (gcalByDate.get(day.date) || []).length;
             const tone =
               day.reason === 'holiday' || day.reason === 'non_working_day'
-                ? 'bg-safe-soft border-safe/30 text-ink'
+                ? 'bg-safe-soft border-safe/35 text-ink'
                 : day.reason === 'attendance_safe_day'
-                ? 'bg-accent-soft border-accent/30 text-ink'
+                ? 'bg-accent-soft border-accent/35 text-ink'
+                : day.reason === 'blocked_one_credit'
+                ? 'bg-crit-soft border-crit/35 text-ink'
+                : day.reason === 'blocked_lab'
+                ? 'bg-warn-soft border-warn/35 text-ink'
                 : 'bg-subtle/70 border-rule text-ink';
+
+            const statusLabel =
+              day.reason === 'holiday'
+                ? 'Holiday'
+                : day.reason === 'non_working_day'
+                ? 'Free Day'
+                : day.reason === 'attendance_safe_day'
+                ? `${day.scheduledClassCount}c (Safe ≥75%)`
+                : day.reason === 'blocked_one_credit'
+                ? '1-Cr Blocked'
+                : day.reason === 'blocked_lab'
+                ? 'Lab Blocked'
+                : day.hasTimetableConfigured
+                ? `${day.scheduledClassCount}c (<75% Risk)`
+                : 'Setup Req';
 
             return (
               <button
@@ -149,9 +504,7 @@ export function ProductivityView({
                 type="button"
                 onClick={() => setDate(day.date)}
                 className={`p-2.5 rounded-md border text-left transition-colors ${tone} ${
-                  isSelected
-                    ? 'ring-2 ring-accent'
-                    : 'hover:border-ink/30'
+                  isSelected ? 'ring-2 ring-accent' : 'hover:border-ink/30'
                 }`}
               >
                 <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
@@ -159,17 +512,15 @@ export function ProductivityView({
                   <span>{day.date.slice(5)}</span>
                 </div>
                 <div className="text-xs font-semibold mt-1 truncate">
-                  {day.reason === 'holiday'
-                    ? 'Holiday'
-                    : day.reason === 'non_working_day'
-                    ? 'Free Day'
-                    : day.reason === 'attendance_safe_day'
-                    ? `${day.scheduledClassCount}c (Safe)`
-                    : `${day.scheduledClassCount}c (Req)`}
+                  {statusLabel}
                 </div>
-                {day.existingProductivityCount > 0 && (
-                  <div className="text-[10px] text-stamp mt-0.5 font-mono tabular-nums">
-                    {day.existingProductivityCount} task{day.existingProductivityCount === 1 ? '' : 's'}
+                {(day.existingProductivityCount > 0 || gcalCount > 0) && (
+                  <div className="text-[10px] text-stamp mt-0.5 font-mono tabular-nums truncate">
+                    {day.existingProductivityCount > 0
+                      ? `${day.existingProductivityCount} task${day.existingProductivityCount === 1 ? '' : 's'}`
+                      : ''}
+                    {day.existingProductivityCount > 0 && gcalCount > 0 ? ' · ' : ''}
+                    {gcalCount > 0 ? `${gcalCount} GCal` : ''}
                   </div>
                 )}
               </button>
@@ -177,37 +528,412 @@ export function ProductivityView({
           })}
         </div>
 
-        {/* Selected Day Attendance-Aware Scheduling Advisory */}
-        <div className="p-3.5 rounded-md bg-subtle/70 border border-rule text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div>
-            <span className="font-semibold text-ink font-mono tabular-nums">
-              {date}:
-            </span>{' '}
-            {selectedDateImpact.isHoliday ? (
-              <span className="text-safe">
-                College holiday ({selectedDateImpact.holidayTitle}) — full day available for projects or hackathons.
+        {/* Selected Day Strict Rule Breakdown */}
+        <div className="p-4 rounded-md bg-subtle/70 border border-rule text-xs space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <span className="font-semibold text-ink font-mono tabular-nums">{date}:</span>{' '}
+              {selectedDateImpact.isHoliday && selectedDateImpact.scheduledClasses.length === 0 ? (
+                <span className="text-safe font-medium">
+                  College holiday ({selectedDateImpact.holidayTitle}) — full day open for projects or events.
+                </span>
+              ) : selectedDateImpact.scheduledClasses.length === 0 ? (
+                selectedDayRuleInfo?.hasTimetableConfigured === false && selectedDateImpact.isWorkingDay ? (
+                  <span className="text-warn font-medium">
+                    No subjects or timetable configured yet — add your classes before claiming a working day as free.
+                  </span>
+                ) : (
+                  <span className="text-safe font-medium">
+                    No classes scheduled — full day open for personal development.
+                  </span>
+                )
+              ) : selectedDayRuleInfo?.eligibleForProductivityLeave ? (
+                <span className="text-accent font-medium">
+                  {selectedDateImpact.scheduledClasses.length}{' '}
+                  {selectedDateImpact.scheduledClasses.length === 1 ? 'class' : 'classes'} scheduled (no 1-credit or lab sessions, and attendance stays ≥75% if skipped).
+                </span>
+              ) : (
+                <span className="text-crit font-medium">
+                  {selectedDayRuleInfo?.blockReasonText ||
+                    'Full-day leave blocked to keep attendance ≥75% and protect 1-credit/lab sessions.'}{' '}
+                  Plan focus blocks or evening events outside class hours.
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              {selectedDayRuleInfo?.eligibleForProductivityLeave &&
+                selectedDateImpact.scheduledClasses.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      runAction(
+                        () => onMarkSafeLeave(date, 'Productivity Day (≥75% Safe)'),
+                        'Failed to save planned leave.'
+                      )
+                    }
+                    className="px-2.5 py-1 text-[11px] font-medium bg-accent-soft text-accent border border-accent/30 rounded hover:bg-accent/15 disabled:opacity-50"
+                  >
+                    Mark Safe Day Off
+                  </button>
+                )}
+              <span className="font-mono tabular-nums text-[11px] text-muted">
+                {selectedDateImpact.scheduledClasses.length}{' '}
+                {selectedDateImpact.scheduledClasses.length === 1 ? 'class' : 'classes'} on {date}
               </span>
-            ) : selectedDateImpact.scheduledClasses.length === 0 ? (
-              <span className="text-safe">
-                No classes scheduled — full day open for personal development.
-              </span>
-            ) : selectedDateImpact.allSafeImmediate && selectedDateImpact.allSafeSemester ? (
-              <span className="text-ink">
-                {selectedDateImpact.scheduledClasses.length} classes scheduled. Schedule around class hours, or note that attendance remains above thresholds even if a day off is taken.
-              </span>
-            ) : (
-              <span className="text-warn">
-                {selectedDateImpact.scheduledClasses.length} classes scheduled and one or more subjects require attendance. Plan productivity blocks outside class hours.
-              </span>
-            )}
+            </div>
           </div>
-          <span className="font-mono tabular-nums text-[11px] text-muted shrink-0">
-            {selectedDateImpact.scheduledClasses.length} classes on {date}
-          </span>
+
+          {selectedDayGcalEvents.length > 0 && (
+            <div className="pt-2 border-t border-rule/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+              <span className="font-semibold text-ink">Google Calendar on {date}:</span>
+              {selectedDayGcalEvents.map((g) => (
+                <span key={g.id} className="font-mono tabular-nums text-accent">
+                  {g.isAllDay ? 'All day' : `${g.startTime}–${g.endTime}`} · {g.summary}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Add Task + Task List Split */}
+      {/* 2. Conversational AI Productivity Agent + Live Web Event Finder */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Conversational AI Agent */}
+        <div className="xl:col-span-6 aw-card-3d flex flex-col overflow-hidden">
+          <div className="px-5 py-4 border-b border-rule flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-ink flex items-center gap-2">
+                <Bot className="w-4 h-4 text-accent" />
+                AI Productivity &amp; Schedule Agent
+              </h2>
+              <p className="text-xs text-muted">
+                Chat naturally to schedule sprints, check safe dates, or update subject credits.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-muted">Rule-Aware</span>
+          </div>
+
+          <div className="p-4 space-y-3 max-h-[340px] overflow-y-auto bg-canvas/35">
+            {chatMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              >
+                <div
+                  className={`max-w-[90%] rounded-lg px-3.5 py-2.5 text-xs leading-relaxed ${
+                    msg.role === 'user'
+                      ? 'bg-accent text-accent-ink'
+                      : 'bg-surface border border-rule text-ink'
+                  }`}
+                >
+                  <p className="whitespace-pre-line">{msg.text}</p>
+
+                  {msg.executedActions && msg.executedActions.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-rule/60 space-y-1">
+                      {msg.executedActions.map((act, i) => (
+                        <div key={i} className="flex items-start gap-1.5 text-[11px] text-safe font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{act.summary}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.blockedActions && msg.blockedActions.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-rule/60 space-y-1">
+                      {msg.blockedActions.map((blk, i) => (
+                        <div key={i} className="flex items-start gap-1.5 text-[11px] text-crit font-medium">
+                          <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{blk.reason}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.pendingCalendarSyncs && msg.pendingCalendarSyncs.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-rule/60 flex flex-wrap gap-2">
+                      {msg.pendingCalendarSyncs.map((syncItem, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() =>
+                            onRequestGoogleCalendarSync({
+                              mode: 'create',
+                              title: syncItem.title,
+                              date: syncItem.date,
+                              startTime: syncItem.startTime,
+                              endTime: syncItem.endTime,
+                              description: syncItem.notes,
+                              attendwiseProdId: syncItem.productivityId,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-accent-soft text-accent border border-accent/30 rounded hover:bg-accent/15"
+                        >
+                          <Calendar className="w-3 h-3" />
+                          Add &ldquo;{syncItem.title}&rdquo; to Google Calendar
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            {agentBusy && (
+              <div className="flex items-center gap-2 text-xs text-muted px-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                Planning around your timetable &amp; 75% threshold…
+              </div>
+            )}
+          </div>
+
+          <div className="px-4 py-2.5 border-t border-rule bg-subtle/40 flex flex-wrap gap-1.5">
+            {STARTER_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                disabled={agentBusy}
+                onClick={() => handleSendAgentMessage(prompt)}
+                className="text-[11px] px-2.5 py-1 bg-surface border border-rule rounded-md text-muted hover:text-ink hover:border-accent/40 transition-colors text-left"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendAgentMessage();
+            }}
+            className="p-3 border-t border-rule flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="e.g. Plan a 2h system design block on my next safe evening…"
+              className="flex-1 px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
+            />
+            <button
+              type="submit"
+              disabled={agentBusy || !chatInput.trim()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" />
+              Send
+            </button>
+          </form>
+        </div>
+
+        {/* Live Web Event Discovery (This Month & Next Month) */}
+        <div className="xl:col-span-6 aw-card-3d flex flex-col overflow-hidden">
+          <div className="px-5 py-4 border-b border-rule flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-ink flex items-center gap-2">
+                <Globe className="w-4 h-4 text-accent" />
+                Live Evening Events (This Month &amp; Next Month)
+              </h2>
+              <p className="text-xs text-muted">
+                Searches live web listings with direct registration links and marks your schedule when you apply.
+              </p>
+            </div>
+            <Sparkles className="w-4 h-4 text-warn shrink-0" />
+          </div>
+
+          <form onSubmit={handleRunLiveEventSearch} className="p-4 border-b border-rule space-y-3 bg-subtle/30">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-muted mb-1">
+                  Topics / Event Type
+                </label>
+                <input
+                  type="text"
+                  value={eventTopic}
+                  onChange={(e) => setEventTopic(e.target.value)}
+                  placeholder="Hackathons, AI meetups, coding talks"
+                  className="w-full px-3 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-muted mb-1">
+                  City / Mode
+                </label>
+                <input
+                  type="text"
+                  value={eventLocation}
+                  onChange={(e) => setEventLocation(e.target.value)}
+                  placeholder="e.g. Bengaluru or Online"
+                  className="w-full px-3 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={searchingEvents}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+            >
+              {searchingEvents ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Searching Web Events…
+                </>
+              ) : (
+                <>
+                  <Globe className="w-3.5 h-3.5" />
+                  Search Upcoming Events
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="p-4 space-y-4 max-h-[420px] overflow-y-auto">
+            {eventSearchNote && (
+              <div className="p-3 text-xs text-warn bg-warn-soft border border-warn/30 rounded-md">
+                {eventSearchNote}
+              </div>
+            )}
+
+            {!hasSearchedEvents ? (
+              <div className="py-8 text-center text-xs text-muted space-y-1.5">
+                <Globe className="w-6 h-6 text-muted/60 mx-auto" />
+                <p>Click &ldquo;Search Upcoming Events&rdquo; to find real evening &amp; weekend tech events for this month and next month.</p>
+              </div>
+            ) : discoveredEvents.length === 0 ? (
+              <div className="py-8 text-center text-xs text-muted">
+                No upcoming verified events returned for this query. Try broadening the topic or city.
+              </div>
+            ) : (
+              <>
+                {[
+                  { label: 'This Month', items: thisMonthEvents },
+                  { label: 'Next Month', items: nextMonthEvents },
+                ]
+                  .filter((grp) => grp.items.length > 0)
+                  .map((grp) => (
+                    <div key={grp.label} className="space-y-2.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        {grp.label} ({grp.items.length})
+                      </div>
+                      {grp.items.map((ev, idx) => {
+                        const isGoing = appliedKeySet.has(
+                          `${ev.date}|${ev.title.toLowerCase().trim()}`
+                        );
+                        const daySafety = freeDayMap.get(ev.date);
+                        return (
+                          <div
+                            key={`${ev.date}-${ev.title}-${idx}`}
+                            className="p-3.5 rounded-md border border-rule bg-surface space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-ink">
+                                  {ev.title}
+                                </div>
+                                <div className="text-[11px] text-muted font-mono tabular-nums mt-0.5">
+                                  {ev.date} · {ev.startTime}–{ev.endTime} ·{' '}
+                                  <span className="font-sans">
+                                    {ev.organizer} · {ev.location}
+                                  </span>
+                                </div>
+                              </div>
+                              {daySafety && (
+                                <span
+                                  className={`text-[11px] font-medium whitespace-nowrap ${
+                                    daySafety.eligibleForProductivityLeave
+                                      ? 'text-safe'
+                                      : 'text-warn'
+                                  }`}
+                                >
+                                  {daySafety.eligibleForProductivityLeave
+                                    ? 'Day Safe'
+                                    : 'Evening After Class'}
+                                </span>
+                              )}
+                            </div>
+
+                            {ev.description && (
+                              <p className="text-xs text-muted leading-relaxed">
+                                {ev.description}
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <a
+                                href={ev.applyUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-accent-ink bg-accent hover:bg-accent-hover rounded"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                Apply
+                              </a>
+                              <button
+                                type="button"
+                                disabled={busy || isGoing}
+                                onClick={() => handleApplyAndMarkGoing(ev)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border ${
+                                  isGoing
+                                    ? 'bg-safe-soft border-safe/35 text-safe cursor-default'
+                                    : 'bg-surface border-rule text-ink hover:bg-subtle'
+                                }`}
+                              >
+                                <Check className="w-3 h-3" />
+                                {isGoing ? 'Going (Saved)' : 'I Applied — Mark Going'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onRequestGoogleCalendarSync({
+                                    mode: 'create',
+                                    title: ev.title,
+                                    date: ev.date,
+                                    startTime: ev.startTime || '18:00',
+                                    endTime: ev.endTime || '20:30',
+                                    description: `${ev.description || ''}\nApply / Info: ${ev.applyUrl}`.trim(),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
+                              >
+                                <Calendar className="w-3 h-3 text-accent" />
+                                Add to Google Calendar
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+
+                {groundingSources.length > 0 && (
+                  <div className="pt-2 border-t border-rule space-y-1">
+                    <div className="text-[11px] font-medium text-muted">
+                      Verified Web Sources
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1">
+                      {groundingSources.slice(0, 5).map((src) => (
+                        <a
+                          key={src.url}
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-accent hover:underline inline-flex items-center gap-1"
+                        >
+                          {src.title}
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Schedule Focus Block + Planned Tasks & Google Calendar Sync Feed */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={handleSubmit}
@@ -329,95 +1055,157 @@ export function ProductivityView({
         <div className="lg:col-span-7 aw-card-3d overflow-hidden">
           <div className="px-5 py-4 border-b border-rule flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <h2 className="text-base font-semibold text-ink">
-              Planned Tasks &amp; Goals
+              Planned Tasks, Applied Events &amp; Synced Schedule
             </h2>
             <div className="flex flex-wrap items-center gap-1 p-1 bg-subtle border border-rule rounded-md">
-              {[{ value: 'all', label: 'All' }, ...CATEGORIES.map((c) => ({ value: c.value, label: c.label.split(' ')[0] }))].map(
-                (tab) => (
-                  <button
-                    key={tab.value}
-                    type="button"
-                    onClick={() => setFilterCat(tab.value)}
-                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                      filterCat === tab.value
-                        ? 'bg-surface text-ink shadow-xs'
-                        : 'text-muted hover:text-ink'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                )
-              )}
+              {[
+                { value: 'all', label: 'All' },
+                ...CATEGORIES.map((c) => ({ value: c.value, label: c.label.split(' ')[0] })),
+              ].map((tab) => (
+                <button
+                  key={tab.value}
+                  type="button"
+                  onClick={() => setFilterCat(tab.value)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                    filterCat === tab.value
+                      ? 'bg-surface text-ink shadow-xs'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
           </div>
 
           {filteredEvents.length === 0 ? (
             <div className="p-8 text-center text-xs text-muted">
               <Code2 className="w-6 h-6 text-muted/60 mx-auto mb-2" />
-              No productivity events in this view yet. Add a coding, project, or hackathon session on the left.
+              No productivity events in this view yet. Add a session, ask the AI agent, or apply to an upcoming event above.
             </div>
           ) : (
             <div className="divide-y divide-rule">
-              {filteredEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="px-5 py-3.5 flex items-start justify-between gap-3 hover:bg-subtle/60"
-                >
-                  <div className="flex items-start gap-3 min-w-0">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        runAction(() => onToggleComplete(ev), 'Failed to update task status.')
-                      }
-                      aria-label="Toggle completed"
-                      className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 disabled:opacity-50 ${
-                        ev.completed
-                          ? 'bg-safe border-safe text-surface'
-                          : 'border-rule bg-surface hover:border-accent'
-                      }`}
-                    >
-                      {ev.completed && <Check className="w-3 h-3" />}
-                    </button>
-                    <div className="min-w-0">
-                      <div
-                        className={`text-xs font-semibold ${
+              {filteredEvents.map((ev) => {
+                const linkedGcal =
+                  gcalByProdId.get(ev.id) ||
+                  googleCalendarEvents.find((g) => ev.notes.includes(`[GCal:${g.id}]`));
+                const applyLink = extractApplyUrlFromNotes(ev.notes);
+                const isGoing = ev.notes.startsWith('[Going]');
+                return (
+                  <div
+                    key={ev.id}
+                    className="px-5 py-3.5 flex items-start justify-between gap-3 hover:bg-subtle/60"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          runAction(() => onToggleComplete(ev), 'Failed to update task status.')
+                        }
+                        aria-label="Toggle completed"
+                        className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 disabled:opacity-50 ${
                           ev.completed
-                            ? 'line-through text-muted'
-                            : 'text-ink'
+                            ? 'bg-safe border-safe text-surface'
+                            : 'border-rule bg-surface hover:border-accent'
                         }`}
                       >
-                        {ev.title}
+                        {ev.completed && <Check className="w-3 h-3" />}
+                      </button>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-xs font-semibold ${
+                              ev.completed ? 'line-through text-muted' : 'text-ink'
+                            }`}
+                          >
+                            {ev.title}
+                          </span>
+                          {isGoing && (
+                            <span className="text-[11px] font-medium text-safe">
+                              Going
+                            </span>
+                          )}
+                          {linkedGcal && (
+                            <span className="text-[11px] font-medium text-accent">
+                              In Google Calendar
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted font-mono tabular-nums mt-0.5">
+                          {ev.date} · {ev.startTime}–{ev.endTime} ·{' '}
+                          <span className="font-sans capitalize">
+                            {ev.category} · {ev.priority} priority
+                          </span>
+                        </div>
+                        {ev.notes && (
+                          <p className="text-xs text-muted mt-1 break-words">{ev.notes}</p>
+                        )}
+                        {applyLink && (
+                          <a
+                            href={applyLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline mt-1"
+                          >
+                            Event registration link
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
                       </div>
-                      <div className="text-[11px] text-muted font-mono tabular-nums mt-0.5">
-                        {ev.date} · {ev.startTime}–{ev.endTime} ·{' '}
-                        <span className="font-sans capitalize">
-                          {ev.category} · {ev.priority} priority
-                        </span>
-                      </div>
-                      {ev.notes && (
-                        <p className="text-xs text-muted mt-1">{ev.notes}</p>
-                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequestGoogleCalendarSync(
+                            linkedGcal
+                              ? {
+                                  mode: 'update',
+                                  title: ev.title,
+                                  date: ev.date,
+                                  startTime: ev.startTime,
+                                  endTime: ev.endTime,
+                                  description: ev.notes,
+                                  attendwiseProdId: ev.id,
+                                  gcalEventId: linkedGcal.id,
+                                  completed: ev.completed,
+                                }
+                              : {
+                                  mode: 'create',
+                                  title: ev.title,
+                                  date: ev.date,
+                                  startTime: ev.startTime,
+                                  endTime: ev.endTime,
+                                  description: ev.notes,
+                                  attendwiseProdId: ev.id,
+                                  completed: ev.completed,
+                                }
+                          )
+                        }
+                        title={linkedGcal ? 'Update in Google Calendar' : 'Add to Google Calendar'}
+                        aria-label={linkedGcal ? 'Update in Google Calendar' : 'Add to Google Calendar'}
+                        className="p-1.5 text-muted hover:text-accent rounded"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                      </button>
+                      {ev.completed && <CheckCircle2 className="w-3.5 h-3.5 text-safe" />}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          runAction(() => onDeleteProductivity(ev.id), 'Failed to delete task.')
+                        }
+                        aria-label="Delete task"
+                        className="p-1 text-muted hover:text-crit disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {ev.completed && (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-safe" />
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        runAction(() => onDeleteProductivity(ev.id), 'Failed to delete task.')
-                      }
-                      aria-label="Delete task"
-                      className="p-1 text-muted hover:text-crit disabled:opacity-40"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

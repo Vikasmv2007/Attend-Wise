@@ -1,15 +1,18 @@
-import React, { useState } from 'react';
-import { Edit2, Plus, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Edit2, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   AttendanceRecord,
   Subject,
   SubjectForecast,
   TimetableSlot,
 } from '../types/attendwise.ts';
+import { inferSubjectCredits, isOneCreditSubject } from '../lib/attendanceEngine.ts';
 import { formatPct, RiskLabel } from './StatusText.tsx';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const PALETTE = ['#0E29DE', '#FCA709', '#10B981', '#F43F5E', '#8B5CF6', '#855E3D'];
+
+type SubjectFilter = 'all' | 'below_75' | 'one_credit' | 'labs';
 
 interface Props {
   defaultMinAttendance: number;
@@ -33,6 +36,12 @@ interface Props {
   onDeleteRecord: (id: number) => Promise<void>;
 }
 
+function isSubjectLab(sub: Subject, slots: TimetableSlot[]): boolean {
+  const combined = `${sub.name} ${sub.code}`.toLowerCase();
+  if (/\b(lab|laboratory|practical|workshop)\b/.test(combined)) return true;
+  return slots.some((sl) => sl.subjectId === sub.id && sl.sessionType === 'lab');
+}
+
 export function AttendanceView({
   defaultMinAttendance,
   forecasts,
@@ -52,11 +61,18 @@ export function AttendanceView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [quickBusyId, setQuickBusyId] = useState<number | null>(null);
+
+  // Filter & Search state
+  const [filterTab, setFilterTab] = useState<SubjectFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Subject form state
   const [sName, setSName] = useState('');
   const [sCode, setSCode] = useState('');
   const [sInstructor, setSInstructor] = useState('');
+  const [sCredits, setSCredits] = useState<number>(3);
+  const [creditsManuallyEdited, setCreditsManuallyEdited] = useState(false);
   const [sColor, setSColor] = useState(PALETTE[0]);
   const [sMin, setSMin] = useState('');
   const [sConducted, setSConducted] = useState(0);
@@ -82,6 +98,38 @@ export function AttendanceView({
     ? slotSubjId
     : forecasts[0]?.subject.id || 0;
 
+  const summaryStats = useMemo(() => {
+    const total = forecasts.length;
+    const safe = forecasts.filter((f) => f.status === 'safe').length;
+    const below75 = forecasts.filter(
+      (f) => f.currentPercentage !== null && f.currentPercentage < 75
+    ).length;
+    const protectedCourses = forecasts.filter(
+      (f) => isOneCreditSubject(f.subject) || isSubjectLab(f.subject, timetableSlots)
+    ).length;
+    return { total, safe, below75, protectedCourses };
+  }, [forecasts, timetableSlots]);
+
+  const filteredForecasts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return forecasts.filter((f) => {
+      if (q) {
+        const hay = `${f.subject.name} ${f.subject.code} ${f.subject.instructor}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (filterTab === 'below_75') {
+        return f.currentPercentage !== null && f.currentPercentage < 75;
+      }
+      if (filterTab === 'one_credit') {
+        return isOneCreditSubject(f.subject);
+      }
+      if (filterTab === 'labs') {
+        return isSubjectLab(f.subject, timetableSlots);
+      }
+      return true;
+    });
+  }, [forecasts, timetableSlots, filterTab, searchQuery]);
+
   const openAddSubject = () => {
     setErrorMsg(null);
     setModalError(null);
@@ -89,6 +137,8 @@ export function AttendanceView({
     setSName('');
     setSCode('');
     setSInstructor('');
+    setSCredits(3);
+    setCreditsManuallyEdited(false);
     setSColor(PALETTE[forecasts.length % PALETTE.length]);
     setSMin('');
     setSConducted(0);
@@ -103,8 +153,14 @@ export function AttendanceView({
     setSName(sub.name);
     setSCode(sub.code);
     setSInstructor(sub.instructor);
+    setSCredits(sub.credits ?? inferSubjectCredits(sub.name, sub.code));
+    setCreditsManuallyEdited(true);
     setSColor(sub.color);
-    setSMin(sub.minAttendance !== null && sub.minAttendance !== undefined ? String(sub.minAttendance) : '');
+    setSMin(
+      sub.minAttendance !== null && sub.minAttendance !== undefined
+        ? String(sub.minAttendance)
+        : ''
+    );
     setSConducted(sub.conductedOffset);
     setSAttended(sub.attendedOffset);
     setShowAddSubject(true);
@@ -133,6 +189,7 @@ export function AttendanceView({
         code: sCode.trim(),
         instructor: sInstructor.trim(),
         color: sColor,
+        credits: Math.min(10, Math.max(1, Math.round(sCredits || 3))),
         minAttendance:
           trimmedMin === '' || !Number.isFinite(parsedMin)
             ? null
@@ -150,6 +207,28 @@ export function AttendanceView({
       setModalError(err instanceof Error ? err.message : 'Failed to save subject.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleQuickCardMark = async (
+    subjectId: number,
+    status: 'attended' | 'missed'
+  ) => {
+    setErrorMsg(null);
+    setQuickBusyId(subjectId);
+    try {
+      await onLogAttendance({
+        subjectId,
+        date: todayDate,
+        startTime: new Date().toTimeString().slice(0, 5),
+        endTime: '23:59',
+        status,
+        notes: 'Quick tracker log',
+      });
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to log class status.');
+    } finally {
+      setQuickBusyId(null);
     }
   };
 
@@ -223,13 +302,14 @@ export function AttendanceView({
 
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold font-display text-ink tracking-tight">
             Subject-Wise Attendance Tracker
           </h1>
           <p className="text-xs text-muted mt-0.5">
-            Track conducted, attended, missed classes, custom thresholds, and recovery requirements per course.
+            Track course weights, 1-credit &amp; lab protection, safe skips, and instant session logging.
           </p>
         </div>
         <button
@@ -255,7 +335,76 @@ export function AttendanceView({
         </div>
       )}
 
-      {/* Subject Cards Grid */}
+      {/* KPI Summary Bar & Filters */}
+      {forecasts.length > 0 && (
+        <div className="aw-card-3d p-4 space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-3 border-b border-rule">
+            <div>
+              <div className="text-[11px] text-muted">Total Subjects</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-ink">
+                {summaryStats.total}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-muted">Safe (≥ Target)</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-safe">
+                {summaryStats.safe}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-muted">Below 75% Risk</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-crit">
+                {summaryStats.below75}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-muted">1-Credit / Lab Guarded</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-warn">
+                {summaryStats.protectedCourses}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-subtle border border-rule rounded-md w-fit">
+              {(
+                [
+                  { id: 'all', label: 'All Courses' },
+                  { id: 'below_75', label: 'Below 75%' },
+                  { id: 'one_credit', label: '1-Credit' },
+                  { id: 'labs', label: 'Labs' },
+                ] as Array<{ id: SubjectFilter; label: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterTab(tab.id)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    filterTab === tab.id
+                      ? 'bg-surface text-ink shadow-xs'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter by course, code, faculty…"
+                className="w-full pl-8 pr-3 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Subject Cards Grid (2-column generous layout — no mid-word truncation) */}
       {forecasts.length === 0 ? (
         <div className="aw-card-3d p-10 text-center">
           <p className="text-sm font-medium text-ink">No subjects added yet</p>
@@ -270,10 +419,18 @@ export function AttendanceView({
             Add First Subject
           </button>
         </div>
+      ) : filteredForecasts.length === 0 ? (
+        <div className="aw-card-3d p-8 text-center text-xs text-muted">
+          No courses match your current filter.
+        </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {forecasts.map((f) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {filteredForecasts.map((f) => {
             const pct = f.currentPercentage ?? 0;
+            const credits = f.subject.credits ?? 3;
+            const isOneCr = credits === 1;
+            const isLab = isSubjectLab(f.subject, timetableSlots);
+            const cardBusy = busy || quickBusyId === f.subject.id;
             const barColor =
               f.status === 'critical'
                 ? 'bg-crit'
@@ -287,24 +444,54 @@ export function AttendanceView({
                 key={f.subject.id}
                 className="aw-card-3d p-5 flex flex-col justify-between space-y-4 hover:border-ink/25 transition-colors"
               >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                <div className="space-y-3.5">
+                  {/* Card Header: Full wrapping title + inline metadata */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-start gap-2.5">
                         <span
-                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          className="w-2.5 h-2.5 rounded-xs shrink-0 mt-1.5"
                           style={{ backgroundColor: f.subject.color }}
                         />
-                        <h3 className="text-sm font-semibold text-ink truncate">
+                        <h3 className="text-[15px] font-semibold text-ink leading-snug line-clamp-2">
                           {f.subject.name}
                         </h3>
                       </div>
-                      <p className="text-xs text-muted mt-0.5">
-                        {f.subject.code || 'No code'}
-                        {f.subject.instructor ? ` · ${f.subject.instructor}` : ''}
-                        {` · Req ${f.requiredPercentage}%`}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted pl-5">
+                        <span className="font-mono whitespace-nowrap">
+                          {f.subject.code || 'No code'}
+                        </span>
+                        <span>·</span>
+                        <span
+                          className={`whitespace-nowrap ${
+                            isOneCr ? 'text-warn font-semibold' : ''
+                          }`}
+                        >
+                          {credits} cr{isOneCr ? ' (Strict)' : ''}
+                        </span>
+                        {isLab && (
+                          <>
+                            <span>·</span>
+                            <span className="text-accent font-semibold whitespace-nowrap">
+                              Lab
+                            </span>
+                          </>
+                        )}
+                        {f.subject.instructor && (
+                          <>
+                            <span>·</span>
+                            <span className="truncate max-w-[18ch]">
+                              {f.subject.instructor}
+                            </span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span className="font-mono whitespace-nowrap">
+                          Req {f.requiredPercentage}%
+                        </span>
+                      </div>
                     </div>
+
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
@@ -316,8 +503,10 @@ export function AttendanceView({
                       </button>
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={() => runDelete(() => onDeleteSubject(f.subject.id), 'Failed to delete subject.')}
+                        disabled={cardBusy}
+                        onClick={() =>
+                          runDelete(() => onDeleteSubject(f.subject.id), 'Failed to delete subject.')
+                        }
                         aria-label={`Delete ${f.subject.name}`}
                         className="p-1.5 text-muted hover:text-crit rounded disabled:opacity-40"
                       >
@@ -326,48 +515,82 @@ export function AttendanceView({
                     </div>
                   </div>
 
-                  <div className="flex items-baseline justify-between">
-                    <div className="text-2xl font-bold font-mono tabular-nums text-ink">
-                      {formatPct(f.currentPercentage)}
+                  {/* Percentage + Status + Bar */}
+                  <div className="space-y-2">
+                    <div className="flex items-baseline justify-between">
+                      <div className="text-2xl font-bold font-mono tabular-nums text-ink">
+                        {formatPct(f.currentPercentage)}
+                      </div>
+                      <RiskLabel status={f.status} />
                     </div>
-                    <RiskLabel status={f.status} />
+
+                    <div className="relative h-2 bg-subtle rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${barColor} transition-all`}
+                        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                      />
+                      <div
+                        className="absolute top-0 bottom-0 w-0.5 bg-ink/70"
+                        style={{ left: `${Math.min(99.5, f.requiredPercentage)}%` }}
+                        title={`Minimum required: ${f.requiredPercentage}%`}
+                      />
+                    </div>
                   </div>
 
-                  <div className="relative h-2 bg-subtle rounded-full overflow-hidden">
-                    <div
-                      className={`h-full ${barColor} transition-all`}
-                      style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                    />
-                    <div
-                      className="absolute top-0 bottom-0 w-0.5 bg-ink/70"
-                      style={{ left: `${Math.min(99.5, f.requiredPercentage)}%` }}
-                      title={`Minimum required: ${f.requiredPercentage}%`}
-                    />
-                  </div>
+                  {/* 4-Column Stat Grid + Direct Quick-Log Actions */}
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+                    <div className="grid grid-cols-4 gap-3 text-xs flex-1">
+                      <div>
+                        <div className="text-muted text-[11px]">Conducted</div>
+                        <div className="font-mono tabular-nums font-semibold text-ink">
+                          {f.conducted}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted text-[11px]">Attended</div>
+                        <div className="font-mono tabular-nums font-semibold text-safe">
+                          {f.attended}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted text-[11px]">Missed</div>
+                        <div className="font-mono tabular-nums font-semibold text-crit">
+                          {f.missed}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted text-[11px]">Upcoming</div>
+                        <div className="font-mono tabular-nums font-semibold text-ink">
+                          {f.upcomingClassesCount}
+                        </div>
+                      </div>
+                    </div>
 
-                  <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
-                    <div>
-                      <div className="text-muted">Conducted</div>
-                      <div className="font-mono tabular-nums font-semibold text-ink">
-                        {f.conducted}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-muted">Attended</div>
-                      <div className="font-mono tabular-nums font-semibold text-safe">
-                        {f.attended}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-muted">Missed</div>
-                      <div className="font-mono tabular-nums font-semibold text-crit">
-                        {f.missed}
-                      </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={cardBusy}
+                        onClick={() => handleQuickCardMark(f.subject.id, 'attended')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-safe-soft text-safe border border-safe/30 rounded hover:bg-safe/20 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Check className="w-3 h-3" />
+                        + Attended
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cardBusy}
+                        onClick={() => handleQuickCardMark(f.subject.id, 'missed')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-crit-soft text-crit border border-crit/30 rounded hover:bg-crit/20 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <X className="w-3 h-3" />
+                        + Missed
+                      </button>
                     </div>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-rule text-xs space-y-1">
+                {/* Uniform Bottom Footer */}
+                <div className="mt-auto pt-3 border-t border-rule text-xs space-y-1">
                   {f.status === 'critical' ? (
                     <p className="text-crit font-medium">
                       {f.classesNeededToRecover !== null
@@ -565,6 +788,7 @@ export function AttendanceView({
                       </span>{' '}
                       <span className="text-muted font-mono tabular-nums">
                         · {DAY_NAMES[sl.dayOfWeek]} {sl.startTime}–{sl.endTime}
+                        {sl.sessionType === 'lab' ? ' · Lab' : ''}
                       </span>
                     </div>
                     <button
@@ -684,7 +908,13 @@ export function AttendanceView({
                   type="text"
                   required
                   value={sName}
-                  onChange={(e) => setSName(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSName(next);
+                    if (!creditsManuallyEdited && !editingSubject) {
+                      setSCredits(inferSubjectCredits(next, sCode));
+                    }
+                  }}
                   placeholder="e.g. Operating Systems"
                   className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
                 />
@@ -704,16 +934,35 @@ export function AttendanceView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-ink mb-1">
-                    Instructor
+                    Credits
                   </label>
-                  <input
-                    type="text"
-                    value={sInstructor}
-                    onChange={(e) => setSInstructor(e.target.value)}
-                    placeholder="Dr. Patel"
-                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
-                  />
+                  <select
+                    value={sCredits}
+                    onChange={(e) => {
+                      setCreditsManuallyEdited(true);
+                      setSCredits(Number(e.target.value));
+                    }}
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
+                  >
+                    <option value={1}>1 Cr (No-Skip Protected)</option>
+                    <option value={2}>2 Credits</option>
+                    <option value={3}>3 Credits</option>
+                    <option value={4}>4 Credits</option>
+                    <option value={5}>5 Credits</option>
+                  </select>
                 </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Instructor
+                </label>
+                <input
+                  type="text"
+                  value={sInstructor}
+                  onChange={(e) => setSInstructor(e.target.value)}
+                  placeholder="Dr. Patel"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
