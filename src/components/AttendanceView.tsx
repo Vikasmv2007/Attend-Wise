@@ -218,15 +218,17 @@ export function AttendanceView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Subject-Wise Attendance Tracker</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-xl font-bold font-display text-ink tracking-tight">
+            Subject-Wise Attendance Tracker
+          </h1>
+          <p className="text-xs text-muted mt-0.5">
             Track conducted, attended, missed classes, custom thresholds, and recovery requirements per course.
           </p>
         </div>
         <button
           type="button"
           onClick={openAddSubject}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium aw-btn-3d whitespace-nowrap shrink-0 transition-colors"
         >
           <Plus className="w-3.5 h-3.5" />
           Add Subject
@@ -234,12 +236,12 @@ export function AttendanceView({
       </div>
 
       {errorMsg && (
-        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-2">
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-red-500 hover:text-red-700"
+            className="text-crit/80 hover:text-crit"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -248,15 +250,15 @@ export function AttendanceView({
 
       {/* Subject Cards Grid */}
       {forecasts.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
-          <p className="text-sm font-medium text-slate-800">No subjects added yet</p>
-          <p className="text-xs text-slate-500 mt-1 mb-4">
+        <div className="aw-card-3d p-10 text-center">
+          <p className="text-sm font-medium text-ink">No subjects added yet</p>
+          <p className="text-xs text-muted mt-1 mb-4">
             Add your first college subject to start tracking attendance and projections.
           </p>
           <button
             type="button"
             onClick={openAddSubject}
-            className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+            className="px-4 py-2 text-xs font-medium aw-btn-3d transition-colors"
           >
             Add First Subject
           </button>
@@ -267,16 +269,16 @@ export function AttendanceView({
             const pct = f.currentPercentage ?? 0;
             const barColor =
               f.status === 'critical'
-                ? 'bg-red-500'
+                ? 'bg-crit'
                 : f.status === 'warning'
-                ? 'bg-amber-500'
+                ? 'bg-warn'
                 : f.status === 'safe'
-                ? 'bg-emerald-500'
-                : 'bg-slate-300';
+                ? 'bg-safe'
+                : 'bg-rule';
             return (
               <div
                 key={f.subject.id}
-                className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300/90 transition-colors"
+                className="aw-card-3d p-5 flex flex-col justify-between space-y-4 hover:border-ink/25 transition-colors"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
@@ -286,11 +288,11 @@ export function AttendanceView({
                           className="w-2.5 h-2.5 rounded-xs shrink-0"
                           style={{ backgroundColor: f.subject.color }}
                         />
-                        <h3 className="text-sm font-semibold text-slate-900 truncate">
+                        <h3 className="text-sm font-semibold text-ink truncate">
                           {f.subject.name}
                         </h3>
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-muted mt-0.5">
                         {f.subject.code || 'No code'}
                         {f.subject.instructor ? ` · ${f.subject.instructor}` : ''}
                         {` · Req ${f.requiredPercentage}%`}
@@ -301,7 +303,7 @@ export function AttendanceView({
                         type="button"
                         onClick={() => openEditSubject(f.subject)}
                         aria-label={`Edit ${f.subject.name}`}
-                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded"
+                        className="p-1.5 text-muted hover:text-ink rounded"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
@@ -310,7 +312,7 @@ export function AttendanceView({
                         disabled={busy}
                         onClick={() => runDelete(() => onDeleteSubject(f.subject.id), 'Failed to delete subject.')}
                         aria-label={`Delete ${f.subject.name}`}
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded disabled:opacity-40"
+                        className="p-1.5 text-muted hover:text-crit rounded disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -318,19 +320,19 @@ export function AttendanceView({
                   </div>
 
                   <div className="flex items-baseline justify-between">
-                    <div className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                    <div className="text-2xl font-bold font-mono tabular-nums text-ink">
                       {formatPct(f.currentPercentage)}
                     </div>
                     <RiskLabel status={f.status} />
                   </div>
 
-                  <div className="relative h-2 bg-slate-100 rounded-full overflow-hidden">
+                  <div className="relative h-2 bg-subtle rounded-full overflow-hidden">
                     <div
                       className={`h-full ${barColor} transition-all`}
                       style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
                     />
                     <div
-                      className="absolute top-0 bottom-0 w-0.5 bg-slate-800/60"
+                      className="absolute top-0 bottom-0 w-0.5 bg-ink/70"
                       style={{ left: `${Math.min(99.5, f.requiredPercentage)}%` }}
                       title={`Minimum required: ${f.requiredPercentage}%`}
                     />
@@ -338,29 +340,29 @@ export function AttendanceView({
 
                   <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
                     <div>
-                      <div className="text-slate-500">Conducted</div>
-                      <div className="font-mono tabular-nums font-semibold text-slate-900">
+                      <div className="text-muted">Conducted</div>
+                      <div className="font-mono tabular-nums font-semibold text-ink">
                         {f.conducted}
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500">Attended</div>
-                      <div className="font-mono tabular-nums font-semibold text-emerald-700">
+                      <div className="text-muted">Attended</div>
+                      <div className="font-mono tabular-nums font-semibold text-safe">
                         {f.attended}
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500">Missed</div>
-                      <div className="font-mono tabular-nums font-semibold text-red-700">
+                      <div className="text-muted">Missed</div>
+                      <div className="font-mono tabular-nums font-semibold text-crit">
                         {f.missed}
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 text-xs space-y-1">
+                <div className="pt-3 border-t border-rule text-xs space-y-1">
                   {f.status === 'critical' ? (
-                    <p className="text-red-700 font-medium">
+                    <p className="text-crit font-medium">
                       {f.classesNeededToRecover !== null
                         ? `Attend ${f.classesNeededToRecover} consecutive class${
                             f.classesNeededToRecover === 1 ? '' : 'es'
@@ -368,16 +370,16 @@ export function AttendanceView({
                         : `Mathematically unable to reach ${f.requiredPercentage}%.`}
                     </p>
                   ) : f.status === 'no_data' ? (
-                    <p className="text-slate-500">
+                    <p className="text-muted">
                       {f.upcomingClassesCount} upcoming classes scheduled this semester.
                     </p>
                   ) : (
-                    <p className="text-slate-700">
-                      Can miss <span className="font-mono font-semibold">{f.maxAdditionalMissableSemester}</span>{' '}
+                    <p className="text-ink">
+                      Can miss <span className="font-mono font-semibold text-ink">{f.maxAdditionalMissableSemester}</span>{' '}
                       more across semester ({f.safeConsecutiveSkipsNow} consecutive right now).
                     </p>
                   )}
-                  <p className="text-slate-500 font-mono tabular-nums">
+                  <p className="text-muted font-mono tabular-nums">
                     Upcoming: {f.upcomingClassesCount} · Proj. End: {formatPct(f.projectedPercentage)}
                   </p>
                 </div>
@@ -392,21 +394,25 @@ export function AttendanceView({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleQuickLog}
-            className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+            className="aw-card-3d p-5 space-y-4"
           >
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Log Manual Attendance Entry</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-base font-semibold text-ink">
+                Log Manual Attendance Entry
+              </h2>
+              <p className="text-xs text-muted">
                 Record an individual class session or correction. Updates all projections immediately.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Subject
+                </label>
                 <select
                   value={effectiveLogSubjId}
                   onChange={(e) => setLogSubjId(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                 >
                   {forecasts.map((f) => (
                     <option key={f.subject.id} value={f.subject.id}>
@@ -416,22 +422,26 @@ export function AttendanceView({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Date
+                </label>
                 <input
                   type="date"
                   value={logDate}
                   onChange={(e) => setLogDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Status
+                </label>
                 <select
                   value={logStatus}
                   onChange={(e) =>
                     setLogStatus(e.target.value as 'attended' | 'missed' | 'cancelled')
                   }
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                 >
                   <option value="attended">Attended</option>
                   <option value="missed">Missed</option>
@@ -439,39 +449,45 @@ export function AttendanceView({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Notes
+                </label>
                 <input
                   type="text"
                   value={logNotes}
                   onChange={(e) => setLogNotes(e.target.value)}
                   placeholder="Optional note"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
                 />
               </div>
             </div>
             <button
               type="submit"
               disabled={busy}
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium aw-btn-3d disabled:opacity-50 transition-colors"
             >
               Record Entry
             </button>
           </form>
 
-          <div className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="aw-card-3d p-5 space-y-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Weekly Timetable Slots</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-base font-semibold text-ink">
+                Weekly Timetable Slots
+              </h2>
+              <p className="text-xs text-muted">
                 Add or remove recurring weekly slots used to forecast upcoming classes.
               </p>
             </div>
             <form onSubmit={handleAddSlot} className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
               <div className="col-span-2">
-                <label className="block text-[11px] text-slate-600 mb-1">Subject</label>
+                <label className="block text-[11px] text-muted mb-1">
+                  Subject
+                </label>
                 <select
                   value={effectiveSlotSubjId}
                   onChange={(e) => setSlotSubjId(Number(e.target.value))}
-                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                  className="w-full px-2 py-1.5 border border-rule rounded text-xs bg-surface text-ink"
                 >
                   {forecasts.map((f) => (
                     <option key={f.subject.id} value={f.subject.id}>
@@ -481,11 +497,13 @@ export function AttendanceView({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600 mb-1">Day</label>
+                <label className="block text-[11px] text-muted mb-1">
+                  Day
+                </label>
                 <select
                   value={slotDay}
                   onChange={(e) => setSlotDay(Number(e.target.value))}
-                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                  className="w-full px-2 py-1.5 border border-rule rounded text-xs bg-surface text-ink"
                 >
                   {DAY_NAMES.map((dn, idx) => (
                     <option key={dn} value={idx}>
@@ -495,46 +513,50 @@ export function AttendanceView({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600 mb-1">Start</label>
+                <label className="block text-[11px] text-muted mb-1">
+                  Start
+                </label>
                 <input
                   type="time"
                   value={slotStart}
                   onChange={(e) => setSlotStart(e.target.value)}
-                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono"
+                  className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600 mb-1">End</label>
+                <label className="block text-[11px] text-muted mb-1">
+                  End
+                </label>
                 <input
                   type="time"
                   value={slotEnd}
                   onChange={(e) => setSlotEnd(e.target.value)}
-                  className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono"
+                  className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
                 />
               </div>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded disabled:opacity-50"
+                className="px-3 py-1.5 text-xs font-medium text-accent-ink bg-accent hover:bg-accent-hover rounded disabled:opacity-50 transition-colors"
               >
                 Add
               </button>
             </form>
 
-            <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg">
+            <div className="max-h-40 overflow-y-auto divide-y divide-rule border border-rule rounded-md">
               {timetableSlots.length === 0 ? (
-                <p className="p-3 text-xs text-slate-500">No weekly slots defined.</p>
+                <p className="p-3 text-xs text-muted">No weekly slots defined.</p>
               ) : (
                 timetableSlots.map((sl) => (
                   <div
                     key={sl.id}
-                    className="px-3 py-2 flex items-center justify-between text-xs"
+                    className="px-3 py-2 flex items-center justify-between text-xs hover:bg-subtle/60"
                   >
                     <div className="truncate">
-                      <span className="font-medium text-slate-900">
+                      <span className="font-medium text-ink">
                         {subjectMap.get(sl.subjectId)?.name || 'Subject'}
                       </span>{' '}
-                      <span className="text-slate-500 font-mono">
+                      <span className="text-muted font-mono tabular-nums">
                         · {DAY_NAMES[sl.dayOfWeek]} {sl.startTime}–{sl.endTime}
                       </span>
                     </div>
@@ -542,7 +564,7 @@ export function AttendanceView({
                       type="button"
                       disabled={busy}
                       onClick={() => runDelete(() => onDeleteSlot(sl.id), 'Failed to delete timetable slot.')}
-                      className="text-slate-400 hover:text-red-600 p-1 disabled:opacity-40"
+                      className="text-muted hover:text-crit p-1 disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -555,25 +577,29 @@ export function AttendanceView({
       )}
 
       {/* Attendance History */}
-      <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+      <div className="aw-card-3d overflow-hidden">
+        <div className="px-5 py-4 border-b border-rule flex items-center justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Recorded Attendance History</h2>
-            <p className="text-xs text-slate-500">
+            <h2 className="text-base font-semibold text-ink">
+              Recorded Attendance History
+            </h2>
+            <p className="text-xs text-muted">
               Individual class logs recorded via calendar, location check-in, or manual entry
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-500">{attendanceRecords.length} entries</span>
+          <span className="text-xs font-mono tabular-nums text-muted">
+            {attendanceRecords.length} entries
+          </span>
         </div>
         {attendanceRecords.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500">
+          <div className="p-6 text-center text-xs text-muted">
             No individual session logs recorded yet. Baseline subject counts are editable on each subject card above.
           </div>
         ) : (
           <div className="overflow-x-auto max-h-72 overflow-y-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-rule bg-subtle/80 text-muted">
                   <th className="py-2.5 px-4 font-medium">Date</th>
                   <th className="py-2.5 px-3 font-medium">Subject</th>
                   <th className="py-2.5 px-3 font-medium">Time</th>
@@ -582,20 +608,22 @@ export function AttendanceView({
                   <th className="py-2.5 px-4 font-medium text-right">Delete</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-rule">
                 {attendanceRecords.slice(0, 50).map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-700">{r.date}</td>
-                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                  <tr key={r.id} className="hover:bg-subtle/60">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-ink">
+                      {r.date}
+                    </td>
+                    <td className="py-2.5 px-3 font-medium text-ink">
                       {subjectMap.get(r.subjectId)?.name || 'Subject'}
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-muted">
                       {r.startTime}–{r.endTime}
                     </td>
-                    <td className="py-2.5 px-3 capitalize font-medium text-slate-800">
+                    <td className="py-2.5 px-3 capitalize font-medium text-ink">
                       {r.status}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-500 capitalize">
+                    <td className="py-2.5 px-3 text-muted capitalize">
                       {r.verificationMethod.replace(/_/g, ' ')}
                     </td>
                     <td className="py-2.5 px-4 text-right">
@@ -603,7 +631,7 @@ export function AttendanceView({
                         type="button"
                         disabled={busy}
                         onClick={() => runDelete(() => onDeleteRecord(r.id), 'Failed to delete attendance entry.')}
-                        className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-40"
+                        className="p-1 text-muted hover:text-crit disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -618,60 +646,66 @@ export function AttendanceView({
 
       {/* Add/Edit Subject Modal */}
       {showAddSubject && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveSubject}
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4"
+            className="aw-card-3d w-full max-w-md p-6 space-y-4 shadow-lg"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-ink">
                 {editingSubject ? `Edit ${editingSubject.name}` : 'Add Subject'}
               </h3>
               <button
                 type="button"
                 onClick={() => setShowAddSubject(false)}
-                className="p-1 text-slate-400 hover:text-slate-700"
+                className="p-1 text-muted hover:text-ink"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Subject Name</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Subject Name
+                </label>
                 <input
                   type="text"
                   required
                   value={sName}
                   onChange={(e) => setSName(e.target.value)}
                   placeholder="e.g. Operating Systems"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Course Code</label>
+                  <label className="block text-xs font-medium text-ink mb-1">
+                    Course Code
+                  </label>
                   <input
                     type="text"
                     value={sCode}
                     onChange={(e) => setSCode(e.target.value)}
                     placeholder="CS303"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Instructor</label>
+                  <label className="block text-xs font-medium text-ink mb-1">
+                    Instructor
+                  </label>
                   <input
                     type="text"
                     value={sInstructor}
                     onChange={(e) => setSInstructor(e.target.value)}
                     placeholder="Dr. Patel"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-ink mb-1">
                     Baseline Conducted
                   </label>
                   <input
@@ -682,11 +716,11 @@ export function AttendanceView({
                       const val = Number(e.target.value);
                       setSConducted(Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0);
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-ink mb-1">
                     Baseline Attended
                   </label>
                   <input
@@ -698,13 +732,13 @@ export function AttendanceView({
                       const val = Number(e.target.value);
                       setSAttended(Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0);
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3 items-center">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-ink mb-1">
                     Custom Min % (Blank = {defaultMinAttendance}%)
                   </label>
                   <input
@@ -715,16 +749,18 @@ export function AttendanceView({
                     value={sMin}
                     onChange={(e) => setSMin(e.target.value)}
                     placeholder={`${defaultMinAttendance}`}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Color</label>
+                  <label className="block text-xs font-medium text-ink mb-1">
+                    Color
+                  </label>
                   <input
                     type="color"
                     value={sColor}
                     onChange={(e) => setSColor(e.target.value)}
-                    className="w-full h-9 rounded border border-slate-200 cursor-pointer bg-white"
+                    className="w-full h-9 rounded border border-rule cursor-pointer bg-surface"
                   />
                 </div>
               </div>
@@ -733,14 +769,14 @@ export function AttendanceView({
               <button
                 type="button"
                 onClick={() => setShowAddSubject(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+                className="px-4 py-2 text-xs font-medium aw-btn-3d disabled:opacity-50 transition-colors"
               >
                 {busy ? 'Saving...' : 'Save Subject'}
               </button>

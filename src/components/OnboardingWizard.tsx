@@ -17,6 +17,7 @@ import {
   DraftTimetableRow,
 } from './TimetableImporter.tsx';
 import { CalendarImporter, DraftCalendarRow } from './CalendarImporter.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
 
 interface DraftSubject {
   id: string;
@@ -394,29 +395,32 @@ export function OnboardingWizard({
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] py-10 px-4 sm:px-6">
+    <div className="min-h-screen bg-canvas py-10 px-4 sm:px-6 transition-colors">
       <div className="max-w-4xl mx-auto">
         <div className="mb-8 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold text-blue-700 mb-1">AttendWise Setup</p>
-            <h1 className="text-2xl font-bold font-display text-slate-950 tracking-tight text-balance">
+            <p className="text-xs font-semibold text-accent mb-1">
+              AttendWise Setup
+            </p>
+            <h1 className="text-2xl font-bold font-display text-ink tracking-tight text-balance">
               Configure your semester and attendance rules
             </h1>
-            <p className="text-sm text-slate-600 mt-1">
+            <p className="text-sm text-muted mt-1">
               Set up your profile, subjects, weekly timetable, and college calendar for accurate forecasting.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 shrink-0">
+            <ThemeToggle />
             {onCancel && (
               <button
                 type="button"
                 onClick={onCancel}
-                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+                className="px-3.5 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md transition-colors whitespace-nowrap"
               >
                 Back to App
               </button>
             )}
-            <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
+            <div className="text-xs font-mono tabular-nums text-muted whitespace-nowrap">
               Step {step} of 4
             </div>
           </div>
@@ -437,17 +441,19 @@ export function OnboardingWizard({
                 key={item.num}
                 type="button"
                 onClick={() => setStep(item.num)}
-                className={`px-3.5 py-3 rounded-xl border text-left transition-all duration-150 ${
+                className={`px-3.5 py-3 rounded-md border text-left transition-all duration-150 ${
                   active
-                    ? 'bg-slate-950 border-slate-950 text-white shadow-xs'
+                    ? 'bg-accent border-accent text-accent-ink'
                     : completed
-                    ? 'bg-white border-slate-200 text-slate-800 hover:border-slate-300'
-                    : 'bg-white/60 border-slate-200/80 text-slate-500 hover:bg-white'
+                    ? 'bg-surface border-rule text-ink hover:border-ink/25'
+                    : 'bg-subtle/60 border-rule/80 text-muted hover:bg-surface'
                 }`}
               >
-                <div className="flex items-center justify-between text-[11px] font-mono">
-                  <span className={active ? 'text-blue-300' : 'text-slate-400'}>0{item.num}</span>
-                  {completed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                  <span className={active ? 'text-accent-ink/80' : 'text-muted'}>
+                    0{item.num}
+                  </span>
+                  {completed && <Check className="w-3.5 h-3.5 text-safe" />}
                 </div>
                 <div className="text-xs font-semibold truncate mt-0.5">{item.label}</div>
               </button>
@@ -455,9 +461,9 @@ export function OnboardingWizard({
           })}
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 space-y-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+        <div className="aw-card-3d p-6 sm:p-8 space-y-6">
           {error && (
-            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+            <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
               {error}
             </div>
           )}
@@ -465,15 +471,17 @@ export function OnboardingWizard({
           {step === 1 && (
             <div className="space-y-6">
               <div>
-                <h2 className="text-lg font-semibold text-slate-900">Student &amp; College Details</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h2 className="text-lg font-semibold text-ink">
+                  Student &amp; College Details
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
                   Configure your academic term, working days, and institutional attendance requirement.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Full Name
                   </label>
                   <input
@@ -481,11 +489,11 @@ export function OnboardingWizard({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Aarav Sharma"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-sm bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     College / University Name
                   </label>
                   <input
@@ -493,11 +501,11 @@ export function OnboardingWizard({
                     value={collegeName}
                     onChange={(e) => setCollegeName(e.target.value)}
                     placeholder="e.g. RV College of Engineering"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-sm bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Department
                   </label>
                   <input
@@ -505,12 +513,12 @@ export function OnboardingWizard({
                     value={department}
                     onChange={(e) => setDepartment(e.target.value)}
                     placeholder="e.g. Computer Science & Engineering"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-sm bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-ink mb-1.5">
                       Semester
                     </label>
                     <input
@@ -518,11 +526,11 @@ export function OnboardingWizard({
                       value={semester}
                       onChange={(e) => setSemester(e.target.value)}
                       placeholder="e.g. 5th Sem"
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      className="w-full px-3 py-2 border border-rule rounded-md text-sm bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-ink mb-1.5">
                       Section
                     </label>
                     <input
@@ -530,15 +538,15 @@ export function OnboardingWizard({
                       value={section}
                       onChange={(e) => setSection(e.target.value)}
                       placeholder="e.g. B"
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      className="w-full px-3 py-2 border border-rule rounded-md text-sm bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="border-t border-slate-100 pt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="border-t border-rule pt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Minimum Attendance (%)
                   </label>
                   <input
@@ -551,36 +559,38 @@ export function OnboardingWizard({
                       const val = Number(e.target.value);
                       setDefaultMinAttendance(Number.isFinite(val) ? val : 0);
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-sm font-mono bg-surface text-ink focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                   />
-                  <p className="text-[11px] text-slate-500 mt-1">Default institutional threshold is 75%.</p>
+                  <p className="text-[11px] text-muted mt-1">
+                    Default institutional threshold is 75%.
+                  </p>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Semester Start Date
                   </label>
                   <input
                     type="date"
                     value={semesterStartDate}
                     onChange={(e) => setSemesterStartDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-sm font-mono bg-surface text-ink focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Semester End Date
                   </label>
                   <input
                     type="date"
                     value={semesterEndDate}
                     onChange={(e) => setSemesterEndDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-sm font-mono bg-surface text-ink focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-2">
+                <label className="block text-xs font-medium text-ink mb-2">
                   College Working Days
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -591,10 +601,10 @@ export function OnboardingWizard({
                         key={wd.value}
                         type="button"
                         onClick={() => toggleWorkingDay(wd.value)}
-                        className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                        className={`px-3.5 py-2 rounded-md text-xs font-medium border transition-colors ${
                           active
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-accent text-accent-ink border-accent'
+                            : 'bg-surface text-muted border-rule hover:bg-subtle'
                         }`}
                       >
                         {wd.label}
@@ -610,15 +620,17 @@ export function OnboardingWizard({
             <div className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold text-slate-900">Subjects &amp; Existing Counts</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <h2 className="text-lg font-semibold text-ink">
+                    Subjects &amp; Existing Counts
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
                     Add your courses. If classes have already started this semester, enter conducted &amp; attended counts so far.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={addSubject}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium aw-btn-3d transition-colors whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add Subject
@@ -629,10 +641,10 @@ export function OnboardingWizard({
                 {subjects.map((sub) => (
                   <div
                     key={sub.id}
-                    className="p-4 border border-slate-200 rounded-lg bg-slate-50/40 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+                    className="p-4 border border-rule rounded-md bg-subtle/60 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
                   >
                     <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
                         Subject Name
                       </label>
                       <input
@@ -640,11 +652,11 @@ export function OnboardingWizard({
                         value={sub.name}
                         onChange={(e) => updateSubject(sub.id, { name: e.target.value })}
                         placeholder="e.g. Java Programming"
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
+                        className="w-full px-2.5 py-1.5 border border-rule rounded text-xs bg-surface text-ink placeholder:text-muted/70"
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
                         Code
                       </label>
                       <input
@@ -652,11 +664,11 @@ export function OnboardingWizard({
                         value={sub.code}
                         onChange={(e) => updateSubject(sub.id, { code: e.target.value })}
                         placeholder="BCS302"
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
+                        className="w-full px-2.5 py-1.5 border border-rule rounded text-xs bg-surface text-ink placeholder:text-muted/70"
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
                         Faculty
                       </label>
                       <input
@@ -664,11 +676,11 @@ export function OnboardingWizard({
                         value={sub.instructor}
                         onChange={(e) => updateSubject(sub.id, { instructor: e.target.value })}
                         placeholder="Instructor"
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white text-slate-900"
+                        className="w-full px-2.5 py-1.5 border border-rule rounded text-xs bg-surface text-ink placeholder:text-muted/70"
                       />
                     </div>
                     <div className="sm:col-span-1">
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
                         Conducted
                       </label>
                       <input
@@ -681,11 +693,11 @@ export function OnboardingWizard({
                             conductedOffset: Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0,
                           });
                         }}
-                        className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                        className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
                       />
                     </div>
                     <div className="sm:col-span-1">
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
                         Attended
                       </label>
                       <input
@@ -699,11 +711,11 @@ export function OnboardingWizard({
                             attendedOffset: Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0,
                           });
                         }}
-                        className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                        className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      <label className="block text-[11px] font-medium text-muted mb-1">
                         Min % (Optional)
                       </label>
                       <input
@@ -713,7 +725,7 @@ export function OnboardingWizard({
                         value={sub.minAttendance}
                         onChange={(e) => updateSubject(sub.id, { minAttendance: e.target.value })}
                         placeholder={`${defaultMinAttendance}%`}
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white text-slate-900"
+                        className="w-full px-2.5 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
                       />
                     </div>
                     <div className="sm:col-span-1 flex items-center justify-between sm:justify-end gap-2">
@@ -722,13 +734,13 @@ export function OnboardingWizard({
                         value={sub.color}
                         onChange={(e) => updateSubject(sub.id, { color: e.target.value })}
                         aria-label="Subject color"
-                        className="w-7 h-7 rounded border border-slate-200 cursor-pointer bg-white"
+                        className="w-7 h-7 rounded border border-rule cursor-pointer bg-surface"
                       />
                       <button
                         type="button"
                         onClick={() => removeSubject(sub.id)}
                         aria-label="Remove subject"
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded"
+                        className="p-1.5 text-muted hover:text-crit rounded"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -742,8 +754,10 @@ export function OnboardingWizard({
           {step === 3 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-lg font-semibold text-slate-900">Weekly Timetable</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h2 className="text-lg font-semibold text-ink">
+                  Weekly Timetable
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
                   Upload your timetable photo, PDF, or Excel file for automatic extraction, or enter weekly class slots manually.
                 </p>
               </div>
@@ -759,8 +773,10 @@ export function OnboardingWizard({
           {step === 4 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-lg font-semibold text-slate-900">College Academic Calendar</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h2 className="text-lg font-semibold text-ink">
+                  College Academic Calendar
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
                   Import holidays, exam schedules, vacations, and special working days so future forecasts exclude non-instructional days automatically.
                 </p>
               </div>
@@ -768,12 +784,12 @@ export function OnboardingWizard({
             </div>
           )}
 
-          <div className="pt-5 border-t border-slate-100 flex items-center justify-between gap-4">
+          <div className="pt-5 border-t border-rule flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => setStep((s) => Math.max(1, s - 1))}
               disabled={step === 1 || saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg disabled:opacity-40 transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md disabled:opacity-40 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back
@@ -784,7 +800,7 @@ export function OnboardingWizard({
                 <button
                   type="button"
                   onClick={() => setStep((s) => Math.min(4, s + 1))}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium aw-btn-3d transition-colors"
                 >
                   Continue
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -794,7 +810,7 @@ export function OnboardingWizard({
                   type="button"
                   onClick={handleFinish}
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-60 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium aw-btn-3d disabled:opacity-60 transition-colors"
                 >
                   {saving ? (
                     <>

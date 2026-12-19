@@ -21,6 +21,7 @@ import {
 } from '../lib/attendanceEngine.ts';
 import { PlannedAbsence, SubjectForecast } from '../types/attendwise.ts';
 import { formatPct, RiskLabel } from './StatusText.tsx';
+import { MultiWeekSimulator } from './MultiWeekSimulator.tsx';
 
 interface ParsedAbsencePlanResponse {
   summary: string;
@@ -73,7 +74,7 @@ export function AbsencePlannerView({
   onDeletePlannedAbsence,
 }: Props) {
   const { getToken } = useAuth();
-  const [mode, setMode] = useState<'typed' | 'full_day' | 'subject'>('typed');
+  const [mode, setMode] = useState<'multiweek' | 'typed' | 'full_day' | 'subject'>('multiweek');
 
   // Typed Absence Tracker state
   const [planPrompt, setPlanPrompt] = useState('');
@@ -294,80 +295,98 @@ export function AbsencePlannerView({
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 font-display">
-            Smart Absence Calculator
+          <h1 className="text-2xl font-bold text-ink font-display tracking-tight">
+            Absence Planner &amp; Next-Term Simulator
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Type a leave scenario or simulate single-day and subject-wise skips before committing time off.
+          <p className="text-xs text-muted mt-0.5">
+            Plan multi-week leave scenarios, budget next semester skips, or run single-day simulations.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+        <div className="flex flex-wrap items-center gap-1.5 p-1.5 aw-inset-track rounded-xl self-start">
+          <button
+            type="button"
+            onClick={() => setMode('multiweek')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap ${
+              mode === 'multiweek'
+                ? 'aw-btn-3d'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            Multi-Week &amp; Next Term
+          </button>
           <button
             type="button"
             onClick={() => setMode('typed')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap ${
               mode === 'typed'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'aw-btn-3d'
+                : 'text-muted hover:text-ink'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+            <Sparkles className="w-3.5 h-3.5" />
             Type Plan &amp; Tracker
           </button>
           <button
             type="button"
             onClick={() => setMode('full_day')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap ${
               mode === 'full_day'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'aw-btn-3d'
+                : 'text-muted hover:text-ink'
             }`}
           >
-            Full-Day Absence Planner
+            Full-Day Planner
           </button>
           <button
             type="button"
             onClick={() => setMode('subject')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap ${
               mode === 'subject'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'aw-btn-3d'
+                : 'text-muted hover:text-ink'
             }`}
           >
-            Subject-Wise Planner
+            Subject-Wise
           </button>
         </div>
       </div>
 
       {/* Important Policy Clarity Notice */}
-      <div className="bg-slate-100/80 border border-slate-200 rounded-xl px-4 py-3 flex items-start gap-3 text-xs text-slate-700">
-        <Info className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+      <div className="aw-tile-cobalt px-4 py-3 flex items-start gap-3 text-xs text-ink">
+        <Info className="w-4 h-4 text-accent mt-0.5 shrink-0" />
         <span>
           Planned absences update your future forecast only. They are never recorded as actual missed classes until the scheduled class occurs and attendance is confirmed.
         </span>
       </div>
 
       {actionError && (
-        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+        <div className="aw-tile-coral p-3 text-xs text-crit font-medium">
           {actionError}
         </div>
+      )}
+
+      {mode === 'multiweek' && (
+        <MultiWeekSimulator
+          engineInput={engineInput}
+          onCommitLeaveWeekEntries={onSavePlannedAbsencesBatch}
+        />
       )}
 
       {mode === 'typed' && (
         <div className="space-y-6">
           {/* Prompt Input Card */}
-          <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="aw-card-3d p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-slate-900 font-display">
+                <h2 className="text-base font-semibold text-ink font-display">
                   Type Your Absence Plan
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-muted mt-0.5">
                   Describe dates, date ranges, or specific subjects you want to miss. AttendWise builds an editable absence tracker with live attendance impact.
                 </p>
               </div>
-              <span className="text-[11px] font-mono text-slate-500 shrink-0">
+              <span className="text-[11px] font-mono tabular-nums text-muted shrink-0">
                 Today: {engineInput.referenceDate}
               </span>
             </div>
@@ -384,17 +403,17 @@ export function AbsencePlannerView({
                   }
                 }}
                 placeholder='e.g. "I want full-day leave from Dec 10 to Dec 12 for a hackathon" or "Skip Java Programming tomorrow morning for a dentist visit"'
-                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 resize-y"
+                className="w-full px-3.5 py-2.5 aw-card-3d text-sm text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/20 focus:border-accent resize-y"
               />
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-medium text-slate-500">Examples:</span>
+                <span className="text-[11px] font-medium text-muted">Examples:</span>
                 {quickExamples.map((ex) => (
                   <button
                     key={ex}
                     type="button"
                     onClick={() => setPlanPrompt(ex)}
-                    className="px-2.5 py-1 text-[11px] text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 rounded-md transition-colors text-left"
+                    className="px-2.5 py-1 text-[11px] text-muted bg-subtle/80 hover:bg-subtle hover:text-ink border border-rule rounded-md transition-colors text-left"
                   >
                     {ex}
                   </button>
@@ -403,13 +422,13 @@ export function AbsencePlannerView({
             </div>
 
             {parseError && (
-              <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-3">
+              <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md flex items-center justify-between gap-3">
                 <span>{parseError}</span>
                 <button
                   type="button"
                   onClick={handleGenerateTracker}
                   disabled={parsingPlan}
-                  className="px-2.5 py-1 text-[11px] font-medium text-red-800 bg-white border border-red-200 rounded-md hover:bg-red-50 shrink-0"
+                  className="px-2.5 py-1 text-[11px] font-medium text-crit bg-surface border border-crit/35 rounded-md hover:bg-crit-soft shrink-0"
                 >
                   Retry
                 </button>
@@ -417,8 +436,8 @@ export function AbsencePlannerView({
             )}
 
             {saveSuccessMsg && (
-              <div className="p-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <div className="p-3 text-xs text-safe bg-safe-soft border border-safe/30 rounded-md flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-safe shrink-0" />
                 <span>{saveSuccessMsg}</span>
               </div>
             )}
@@ -429,7 +448,7 @@ export function AbsencePlannerView({
                   type="button"
                   disabled={parsingPlan || !planPrompt.trim()}
                   onClick={handleGenerateTracker}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold aw-btn-3d transition-colors disabled:opacity-50"
                 >
                   {parsingPlan ? (
                     <>
@@ -447,14 +466,14 @@ export function AbsencePlannerView({
                 <button
                   type="button"
                   onClick={handleAddManualDraftRow}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add Row Manually
                 </button>
               </div>
 
-              <span className="text-[11px] text-slate-400 hidden sm:inline">
+              <span className="text-[11px] text-muted hidden sm:inline">
                 Ctrl / Cmd + Enter to build
               </span>
             </div>
@@ -462,26 +481,26 @@ export function AbsencePlannerView({
 
           {/* Generated Absence Tracker Workspace */}
           {draftItems.length > 0 && (
-            <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="aw-card-3d p-6 space-y-6">
               {/* Summary & Verdict Header */}
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-rule">
                 <div className="space-y-1">
-                  <h2 className="text-base font-semibold text-slate-900 font-display">
+                  <h2 className="text-base font-semibold text-ink font-display">
                     Absence Tracker Draft
                   </h2>
                   {parsedSummary && (
-                    <p className="text-xs text-slate-600">{parsedSummary}</p>
+                    <p className="text-xs text-muted">{parsedSummary}</p>
                   )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
                   <div>
-                    <span className="text-slate-500 font-sans">Selected entries: </span>
-                    <span className="font-semibold text-slate-900">{activeDraftRows.length}</span>
+                    <span className="text-muted font-sans">Selected entries: </span>
+                    <span className="font-semibold text-ink">{activeDraftRows.length}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 font-sans">Classes affected: </span>
-                    <span className="font-semibold text-slate-900">
+                    <span className="text-muted font-sans">Classes affected: </span>
+                    <span className="font-semibold text-ink">
                       {trackerSimulation.totalAffectedClasses}
                     </span>
                   </div>
@@ -490,16 +509,16 @@ export function AbsencePlannerView({
 
               {/* Overall Safety Verdict */}
               <div
-                className={`p-4 rounded-lg border flex items-start gap-3 text-xs ${
+                className={`p-4 rounded-md border flex items-start gap-3 text-xs ${
                   trackerSimulation.allSafe
-                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                    : 'bg-red-50/70 border-red-200 text-red-900'
+                    ? 'bg-safe-soft border-safe/30 text-safe'
+                    : 'bg-crit-soft border-crit/30 text-crit'
                 }`}
               >
                 {trackerSimulation.allSafe ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-safe mt-0.5 shrink-0" />
                 ) : (
-                  <AlertTriangle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+                  <AlertTriangle className="w-4 h-4 text-crit mt-0.5 shrink-0" />
                 )}
                 <div className="space-y-0.5">
                   <div className="font-semibold">
@@ -516,10 +535,10 @@ export function AbsencePlannerView({
               </div>
 
               {/* Editable Tracker Rows */}
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <div className="overflow-x-auto border border-rule rounded-md">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr className="border-b border-rule bg-subtle/80 text-muted">
                       <th className="py-2.5 px-3 font-medium w-10 text-center">Use</th>
                       <th className="py-2.5 px-3 font-medium">Date</th>
                       <th className="py-2.5 px-3 font-medium">Scope &amp; Subject</th>
@@ -528,7 +547,7 @@ export function AbsencePlannerView({
                       <th className="py-2.5 px-3 font-medium w-10 text-right">Remove</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-rule">
                     {draftItems.map((item) => {
                       const evalInfo = trackerSimulation.entryEvaluations[item.id];
                       const weekday = /^\d{4}-\d{2}-\d{2}$/.test(item.date)
@@ -538,7 +557,11 @@ export function AbsencePlannerView({
                       return (
                         <tr
                           key={item.id}
-                          className={item.included ? 'bg-white' : 'bg-slate-50/70 opacity-65'}
+                          className={
+                            item.included
+                              ? 'bg-surface'
+                              : 'bg-subtle/50 opacity-65'
+                          }
                         >
                           <td className="py-2.5 px-3 text-center">
                             <input
@@ -548,7 +571,7 @@ export function AbsencePlannerView({
                                 handleUpdateDraftItem(item.id, { included: e.target.checked })
                               }
                               aria-label="Include row in absence tracker"
-                              className="w-3.5 h-3.5 accent-blue-600 rounded"
+                              className="w-3.5 h-3.5 accent-[var(--aw-accent)] rounded"
                             />
                           </td>
                           <td className="py-2.5 px-3">
@@ -559,9 +582,9 @@ export function AbsencePlannerView({
                                 onChange={(e) =>
                                   handleUpdateDraftItem(item.id, { date: e.target.value })
                                 }
-                                className="px-2 py-1 border border-slate-200 rounded-md text-xs font-mono text-slate-900"
+                                className="px-2 py-1 aw-card-3d text-xs font-mono text-ink"
                               />
-                              <span className="text-[11px] font-mono text-slate-500 w-7">
+                              <span className="text-[11px] font-mono text-muted w-7">
                                 {weekday}
                               </span>
                             </div>
@@ -577,7 +600,7 @@ export function AbsencePlannerView({
                                     slotId: null,
                                   });
                                 }}
-                                className="px-2.5 py-1 border border-slate-200 rounded-md text-xs bg-white text-slate-900 max-w-[210px]"
+                                className="px-2.5 py-1 border border-rule rounded-md text-xs bg-surface text-ink max-w-[210px]"
                               >
                                 <option value="full_day">Full Day (All Classes)</option>
                                 {forecasts.map((f) => (
@@ -596,34 +619,34 @@ export function AbsencePlannerView({
                                 handleUpdateDraftItem(item.id, { reason: e.target.value })
                               }
                               placeholder="Optional reason"
-                              className="w-full min-w-[140px] px-2.5 py-1 border border-slate-200 rounded-md text-xs text-slate-800"
+                              className="w-full min-w-[140px] px-2.5 py-1 aw-card-3d text-xs text-ink placeholder:text-muted/70"
                             />
                           </td>
                           <td className="py-2.5 px-3">
                             {!evalInfo ? (
-                              <span className="text-slate-400">Invalid date</span>
+                              <span className="text-muted">Invalid date</span>
                             ) : evalInfo.isPastDate ? (
-                              <span className="text-amber-700 font-medium">
+                              <span className="text-warn font-medium">
                                 Past date (does not affect upcoming forecast)
                               </span>
                             ) : evalInfo.isHoliday ? (
-                              <span className="text-slate-600">
+                              <span className="text-muted">
                                 Holiday{evalInfo.holidayTitle ? ` (${evalInfo.holidayTitle})` : ''} · 0 classes
                               </span>
                             ) : evalInfo.affectedSessions.length === 0 ? (
-                              <span className="text-slate-500">
+                              <span className="text-muted">
                                 {evalInfo.isWorkingDay ? '0 matching classes' : 'Non-working day · 0 classes'}
                               </span>
                             ) : (
                               <div className="space-y-0.5">
-                                <div className="font-medium text-slate-900 font-mono tabular-nums">
+                                <div className="font-medium text-ink font-mono tabular-nums">
                                   {evalInfo.affectedSessions.length} class
                                   {evalInfo.affectedSessions.length === 1 ? '' : 'es'}
                                   {evalInfo.newlyImpactedCount < evalInfo.affectedSessions.length
                                     ? ` (${evalInfo.alreadyPlannedCount} already planned)`
                                     : ''}
                                 </div>
-                                <div className="text-[11px] text-slate-500 truncate max-w-[230px]">
+                                <div className="text-[11px] text-muted truncate max-w-[230px]">
                                   {Array.from(
                                     new Set(evalInfo.affectedSessions.map((s) => s.subjectName))
                                   ).join(', ')}
@@ -636,7 +659,7 @@ export function AbsencePlannerView({
                               type="button"
                               onClick={() => handleRemoveDraftItem(item.id)}
                               aria-label="Remove tracker row"
-                              className="p-1 text-slate-400 hover:text-red-600"
+                              className="p-1 text-muted hover:text-crit"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -653,10 +676,10 @@ export function AbsencePlannerView({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-semibold text-slate-900">
+                      <h3 className="text-sm font-semibold text-ink">
                         Projected Attendance Impact Across Plan
                       </h3>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-muted">
                         Cumulative semester-end projection if active tracker rows are missed.
                       </p>
                     </div>
@@ -664,7 +687,7 @@ export function AbsencePlannerView({
                       <button
                         type="button"
                         onClick={() => setShowAllSubjectsInTracker(true)}
-                        className="text-xs font-medium text-blue-700 hover:underline"
+                        className="text-xs font-medium text-accent hover:underline"
                       >
                         Show all {trackerSimulation.subjectImpacts.length} subjects
                       </button>
@@ -676,63 +699,67 @@ export function AbsencePlannerView({
                         <button
                           type="button"
                           onClick={() => setShowAllSubjectsInTracker(false)}
-                          className="text-xs font-medium text-slate-600 hover:underline"
+                          className="text-xs font-medium text-muted hover:underline"
                         >
                           Show affected only
                         </button>
                       )}
                   </div>
 
-                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <div className="overflow-x-auto border border-rule rounded-md">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                        <tr className="border-b border-rule bg-subtle/80 text-muted">
                           <th className="py-2.5 px-4 font-medium">Subject</th>
                           <th className="py-2.5 px-3 font-medium text-right">Current %</th>
                           <th className="py-2.5 px-3 font-medium text-right">Plan Skips</th>
                           <th className="py-2.5 px-3 font-medium text-right">
-                            Sem End (Before &rarr; With Plan)
+                            Sem end (before to with plan)
                           </th>
                           <th className="py-2.5 px-3 font-medium text-right">Safe Margin</th>
                           <th className="py-2.5 px-4 font-medium">Projected Status</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-rule">
                         {displayedSubjectImpacts.map((imp) => (
                           <tr
                             key={imp.subjectId}
                             className={
-                              imp.additionalMissedClasses > 0 ? 'bg-blue-50/25' : 'hover:bg-slate-50/50'
+                              imp.additionalMissedClasses > 0
+                                ? 'bg-accent-soft/60'
+                                : 'hover:bg-subtle/60'
                             }
                           >
                             <td className="py-3 px-4">
-                              <div className="font-semibold text-slate-900">{imp.subjectName}</div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className="font-semibold text-ink">{imp.subjectName}</div>
+                              <div className="text-[11px] text-muted">
                                 Req {imp.requiredPercentage}% · {imp.currentAttended}/{imp.currentConducted} attended
                               </div>
                             </td>
-                            <td className="py-3 px-3 text-right font-mono tabular-nums">
+                            <td className="py-3 px-3 text-right font-mono tabular-nums text-ink">
                               {formatPct(imp.currentPercentage)}
                             </td>
-                            <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                            <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-ink">
                               {imp.additionalMissedClasses > 0 ? `+${imp.additionalMissedClasses}` : '0'}
                             </td>
                             <td className="py-3 px-3 text-right font-mono tabular-nums">
-                              <span className="text-slate-600">
+                              <span className="text-muted">
                                 {formatPct(imp.projectedBeforePct)}
                               </span>{' '}
-                              &rarr;{' '}
+                              <span className="text-muted">to</span>{' '}
                               <span
                                 className={`font-semibold ${
-                                  imp.dropsBelowRequired ? 'text-red-700' : 'text-emerald-700'
+                                  imp.dropsBelowRequired
+                                    ? 'text-crit'
+                                    : 'text-safe'
                                 }`}
                               >
                                 {formatPct(imp.projectedAfterPct)}
                               </span>
                             </td>
-                            <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                            <td className="py-3 px-3 text-right font-mono tabular-nums text-ink">
                               {imp.dropsBelowRequired ? (
-                                <span className="text-red-700">
+                                <span className="text-crit">
                                   {imp.classesNeededToRecoverAfter !== null
                                     ? `Need +${imp.classesNeededToRecoverAfter}`
                                     : 'Unrecoverable'}
@@ -753,7 +780,7 @@ export function AbsencePlannerView({
               )}
 
               {/* Save Footer */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-rule">
                 <button
                   type="button"
                   onClick={() => {
@@ -762,7 +789,7 @@ export function AbsencePlannerView({
                     setSaveSuccessMsg(null);
                     setParseError(null);
                   }}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                  className="px-3.5 py-2 text-xs font-medium text-muted hover:text-ink hover:bg-subtle rounded-md transition-colors"
                 >
                   Clear Draft
                 </button>
@@ -771,7 +798,7 @@ export function AbsencePlannerView({
                   type="button"
                   disabled={busy || activeDraftRows.length === 0}
                   onClick={handleSaveTrackerPlan}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-semibold aw-btn-3d transition-colors disabled:opacity-50"
                 >
                   {busy
                     ? 'Saving...'
@@ -786,22 +813,22 @@ export function AbsencePlannerView({
       )}
 
       {mode === 'full_day' && (
-        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-slate-100">
+        <div className="aw-card-3d p-6 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-rule">
             <div className="flex flex-wrap items-end gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-ink mb-1.5">
                   Select Date to Simulate Full-Day Absence
                 </label>
                 <input
                   type="date"
                   value={targetDate}
                   onChange={(e) => setTargetDate(e.target.value)}
-                  className="px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-900"
+                  className="px-3 py-2 aw-card-3d text-xs font-mono text-ink"
                 />
               </div>
               <div className="min-w-[220px]">
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-ink mb-1.5">
                   Reason (Optional)
                 </label>
                 <input
@@ -809,7 +836,7 @@ export function AbsencePlannerView({
                   value={dayReason}
                   onChange={(e) => setDayReason(e.target.value)}
                   placeholder="e.g. Hackathon / Medical / Family event"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  className="w-full px-3 py-2 bg-surface border border-rule text-ink placeholder:text-muted/70 rounded-md text-xs"
                 />
               </div>
             </div>
@@ -826,7 +853,7 @@ export function AbsencePlannerView({
                         'Failed to cancel planned absence.'
                       )
                     }
-                    className="px-4 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg whitespace-nowrap disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-medium text-crit bg-crit-soft border border-crit/30 hover:bg-crit-soft rounded-md whitespace-nowrap disabled:opacity-50"
                   >
                     Cancel Planned Absence for {targetDate}
                   </button>
@@ -845,7 +872,7 @@ export function AbsencePlannerView({
                         setDayReason('');
                       }, 'Failed to save planned absence.')
                     }
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-medium aw-btn-3d whitespace-nowrap disabled:opacity-50"
                   >
                     Save Full-Day Planned Absence
                   </button>
@@ -855,26 +882,26 @@ export function AbsencePlannerView({
           </div>
 
           {daySimulation.isHoliday ? (
-            <div className="p-5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
-              <span className="font-semibold">{daySimulation.holidayTitle || 'Holiday'}</span> — No regular classes are scheduled on {targetDate}, so no attendance impact occurs.
+            <div className="p-5 rounded-md bg-subtle/70 border border-rule text-xs text-ink">
+              <span className="font-semibold text-ink">{daySimulation.holidayTitle || 'Holiday'}</span> — No regular classes are scheduled on {targetDate}, so no attendance impact occurs.
             </div>
           ) : daySimulation.scheduledClasses.length === 0 ? (
-            <div className="p-5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            <div className="p-5 rounded-md bg-subtle/70 border border-rule text-xs text-muted">
               No classes are scheduled on {targetDate}. You are free on this date with zero attendance impact.
             </div>
           ) : (
             <div className="space-y-4">
               <div
-                className={`p-4 rounded-lg border flex items-start gap-3 ${
+                className={`p-4 rounded-md border flex items-start gap-3 ${
                   daySimulation.hasAnyAtRisk
-                    ? 'bg-red-50/70 border-red-200 text-red-900'
-                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                    ? 'bg-crit-soft border-crit/30 text-crit'
+                    : 'bg-safe-soft border-safe/30 text-safe'
                 }`}
               >
                 {daySimulation.hasAnyAtRisk ? (
-                  <AlertTriangle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+                  <AlertTriangle className="w-4 h-4 text-crit mt-0.5 shrink-0" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-safe mt-0.5 shrink-0" />
                 )}
                 <div className="text-xs space-y-1">
                   <div className="font-semibold">
@@ -893,10 +920,10 @@ export function AbsencePlannerView({
                 </div>
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <div className="overflow-x-auto border border-rule rounded-md">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr className="border-b border-rule bg-subtle/80 text-muted">
                       <th className="py-2.5 px-4 font-medium">Subject</th>
                       <th className="py-2.5 px-3 font-medium text-right">Classes</th>
                       <th className="py-2.5 px-3 font-medium text-right">Current %</th>
@@ -905,34 +932,38 @@ export function AbsencePlannerView({
                       <th className="py-2.5 px-4 font-medium">Risk Assessment</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-rule">
                     {daySimulation.subjectImpacts.map((imp) => (
-                      <tr key={imp.subjectId} className="hover:bg-slate-50/60">
+                      <tr key={imp.subjectId} className="hover:bg-subtle/60">
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">{imp.subjectName}</div>
-                          <div className="text-[11px] text-slate-500">
+                          <div className="font-semibold text-ink">{imp.subjectName}</div>
+                          <div className="text-[11px] text-muted">
                             Req {imp.requiredPercentage}%
                             {imp.alreadyPlannedAbsent ? ' · Already planned' : ''}
                           </div>
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-ink">
                           {imp.sessionsOnDay}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-ink">
                           {formatPct(imp.currentPercentage)}
                         </td>
                         <td
                           className={`py-3 px-3 text-right font-mono tabular-nums font-semibold ${
-                            imp.keepsAboveRequiredImmediate ? 'text-emerald-700' : 'text-red-700'
+                            imp.keepsAboveRequiredImmediate
+                              ? 'text-safe'
+                              : 'text-crit'
                           }`}
                         >
                           {imp.immediateIfMissedPct.toFixed(2)}%
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {imp.projectedIfAttendedPct.toFixed(1)}% &rarr;{' '}
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-ink">
+                          {imp.projectedIfAttendedPct.toFixed(1)}% <span className="text-muted">to</span>{' '}
                           <span
                             className={
-                              imp.keepsAboveRequiredSemester ? 'text-emerald-700' : 'text-red-700 font-semibold'
+                              imp.keepsAboveRequiredSemester
+                                ? 'text-safe'
+                                : 'text-crit font-semibold'
                             }
                           >
                             {imp.projectedIfAbsentPct.toFixed(1)}%
@@ -952,20 +983,20 @@ export function AbsencePlannerView({
       )}
 
       {mode === 'subject' && (
-        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="aw-card-3d p-6 space-y-5">
           {!selectedForecast ? (
-            <p className="text-xs text-slate-500">Add subjects first to run subject-wise forecasts.</p>
+            <p className="text-xs text-muted">Add subjects first to run subject-wise forecasts.</p>
           ) : (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end pb-4 border-b border-slate-100">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end pb-4 border-b border-rule">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Select Subject
                   </label>
                   <select
                     value={selectedForecast.subject.id}
                     onChange={(e) => setSelectedSubjectId(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                   >
                     {forecasts.map((f) => (
                       <option key={f.subject.id} value={f.subject.id}>
@@ -976,9 +1007,9 @@ export function AbsencePlannerView({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-ink mb-1.5">
                     Simulate Missing Next{' '}
-                    <span className="font-mono font-bold">{subjectSimResult?.misses ?? 0}</span>{' '}
+                    <span className="font-mono font-bold text-ink">{subjectSimResult?.misses ?? 0}</span>{' '}
                     Class(es)
                   </label>
                   <input
@@ -988,7 +1019,7 @@ export function AbsencePlannerView({
                     disabled={selectedForecast.upcomingClassesCount === 0}
                     value={Math.min(hypotheticalMisses, Math.max(0, selectedForecast.upcomingClassesCount))}
                     onChange={(e) => setHypotheticalMisses(Number(e.target.value))}
-                    className="w-full accent-blue-600 disabled:opacity-40"
+                    className="w-full accent-[var(--aw-accent)] disabled:opacity-40"
                   />
                 </div>
 
@@ -999,7 +1030,7 @@ export function AbsencePlannerView({
                       value={subjectReason}
                       onChange={(e) => setSubjectReason(e.target.value)}
                       placeholder="Reason for next class absence"
-                      className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                      className="flex-1 px-3 py-2 bg-surface border border-rule text-ink placeholder:text-muted/70 rounded-md text-xs"
                     />
                     <button
                       type="button"
@@ -1015,7 +1046,7 @@ export function AbsencePlannerView({
                           setSubjectReason('');
                         }, 'Failed to save planned absence.')
                       }
-                      className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap disabled:opacity-50"
+                      className="px-3.5 py-2 text-xs font-medium aw-btn-3d whitespace-nowrap disabled:opacity-50"
                     >
                       {selectedForecast.nextScheduledSession.isPlannedAbsent
                         ? 'Already Planned'
@@ -1026,63 +1057,65 @@ export function AbsencePlannerView({
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/50">
-                  <div className="text-xs text-slate-500">Current Attendance</div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                <div className="p-4 rounded-md border border-rule bg-subtle/60">
+                  <div className="text-xs text-muted">Current Attendance</div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-ink mt-1">
                     {formatPct(selectedForecast.currentPercentage)}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono mt-1">
+                  <div className="text-[11px] text-muted font-mono mt-1">
                     {selectedForecast.attended}/{selectedForecast.conducted} (Min{' '}
                     {selectedForecast.requiredPercentage}%)
                   </div>
                 </div>
 
-                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/50">
-                  <div className="text-xs text-slate-500">Upcoming Scheduled</div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                <div className="p-4 rounded-md border border-rule bg-subtle/60">
+                  <div className="text-xs text-muted">Upcoming Scheduled</div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-ink mt-1">
                     {selectedForecast.upcomingClassesCount}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono mt-1">
+                  <div className="text-[11px] text-muted font-mono mt-1">
                     {selectedForecast.plannedAbsencesCount} already planned absent
                   </div>
                 </div>
 
-                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/50">
-                  <div className="text-xs text-slate-500">Max Missable (Semester)</div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                <div className="p-4 rounded-md border border-rule bg-subtle/60">
+                  <div className="text-xs text-muted">Max Missable (Semester)</div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-ink mt-1">
                     {selectedForecast.maxAdditionalMissableSemester}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono mt-1">
+                  <div className="text-[11px] text-muted font-mono mt-1">
                     {selectedForecast.safeConsecutiveSkipsNow} consecutive right now
                   </div>
                 </div>
 
-                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/50">
-                  <div className="text-xs text-slate-500">If Missing {subjectSimResult?.misses} Class(es)</div>
+                <div className="p-4 rounded-md border border-rule bg-subtle/60">
+                  <div className="text-xs text-muted">If Missing {subjectSimResult?.misses} Class(es)</div>
                   <div
                     className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
-                      subjectSimResult?.violatesImmediate ? 'text-red-700' : 'text-emerald-700'
+                      subjectSimResult?.violatesImmediate
+                        ? 'text-crit'
+                        : 'text-safe'
                     }`}
                   >
                     {formatPct(subjectSimResult?.immediatePct ?? null)}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono mt-1">
+                  <div className="text-[11px] text-muted font-mono mt-1">
                     Sem. End Proj: {formatPct(subjectSimResult?.semesterPct ?? null)}
                   </div>
                 </div>
               </div>
 
               <div
-                className={`p-4 rounded-lg border flex items-start gap-3 text-xs ${
+                className={`p-4 rounded-md border flex items-start gap-3 text-xs ${
                   selectedForecast.wouldNextClassViolateCurrent
-                    ? 'bg-red-50 border-red-200 text-red-900'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    ? 'bg-crit-soft border-crit/30 text-crit'
+                    : 'bg-safe-soft border-safe/30 text-safe'
                 }`}
               >
                 {selectedForecast.wouldNextClassViolateCurrent ? (
-                  <XCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+                  <XCircle className="w-4 h-4 text-crit mt-0.5 shrink-0" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-safe mt-0.5 shrink-0" />
                 )}
                 <div>
                   <span className="font-semibold">
@@ -1101,40 +1134,40 @@ export function AbsencePlannerView({
       )}
 
       {/* Saved Planned Absences List */}
-      <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+      <div className="aw-card-3d overflow-hidden">
+        <div className="px-5 py-4 border-b border-rule flex items-center justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Saved Planned Absences</h2>
-            <p className="text-xs text-slate-500">
+            <h2 className="text-base font-semibold text-ink">Saved Planned Absences</h2>
+            <p className="text-xs text-muted">
               Active planned absences factor into projections and can be cancelled at any time.
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-500">
+          <span className="text-xs font-mono tabular-nums text-muted">
             {plannedAbsences.filter((p) => p.status === 'active').length} active
           </span>
         </div>
 
         {plannedAbsences.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500">
-            <CalendarOff className="w-5 h-5 text-slate-300 mx-auto mb-1.5" />
+          <div className="p-6 text-center text-xs text-muted">
+            <CalendarOff className="w-5 h-5 text-muted/60 mx-auto mb-1.5" />
             No planned absences saved yet.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-rule">
             {plannedAbsences.map((pa) => (
               <div
                 key={pa.id}
-                className="px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs"
+                className="px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs hover:bg-subtle/60 transition-colors"
               >
                 <div>
-                  <div className="font-semibold text-slate-900">
+                  <div className="font-semibold text-ink">
                     <span className="font-mono tabular-nums">{pa.date}</span> ·{' '}
                     {pa.subjectId
                       ? subjectMap.get(pa.subjectId)?.name || 'Subject'
                       : 'Full-Day Planned Absence'}
                   </div>
-                  <div className="text-slate-500 mt-0.5">
-                    Status: <span className="capitalize font-medium">{pa.status}</span>
+                  <div className="text-muted mt-0.5">
+                    Status: <span className="capitalize font-medium text-ink">{pa.status}</span>
                     {pa.reason ? ` · ${pa.reason}` : ''}
                   </div>
                 </div>
@@ -1146,7 +1179,7 @@ export function AbsencePlannerView({
                       onClick={() =>
                         runAction(() => onCancelPlannedAbsence(pa.id), 'Failed to cancel planned absence.')
                       }
-                      className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg disabled:opacity-50"
+                      className="px-3 py-1.5 text-xs font-medium text-warn bg-warn-soft border border-warn/30 hover:bg-warn-soft rounded-md disabled:opacity-50"
                     >
                       Cancel Plan
                     </button>
@@ -1160,7 +1193,7 @@ export function AbsencePlannerView({
                           'Failed to reactivate planned absence.'
                         )
                       }
-                      className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg disabled:opacity-50"
+                      className="px-3 py-1.5 text-xs font-medium text-accent bg-accent-soft border border-accent/30 hover:bg-accent-soft rounded-md disabled:opacity-50"
                     >
                       Reactivate
                     </button>
@@ -1172,7 +1205,7 @@ export function AbsencePlannerView({
                       runAction(() => onDeletePlannedAbsence(pa.id), 'Failed to delete planned absence.')
                     }
                     aria-label="Delete planned absence"
-                    className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40"
+                    className="p-1.5 text-muted hover:text-crit disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

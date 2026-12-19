@@ -72,15 +72,15 @@ const MONTH_NAMES = [
 function getStatusClasses(status: CalendarSessionInstance['status']): string {
   switch (status) {
     case 'attended':
-      return 'bg-emerald-50 border-emerald-200 text-emerald-900';
+      return 'bg-safe-soft border-safe/35 text-safe';
     case 'missed':
-      return 'bg-red-50 border-red-200 text-red-900';
+      return 'bg-crit-soft border-crit/35 text-crit';
     case 'planned_absence':
-      return 'bg-amber-50 border-amber-200 text-amber-900';
+      return 'bg-warn-soft border-warn/35 text-warn';
     case 'cancelled':
-      return 'bg-slate-100 border-slate-200 text-slate-500 line-through';
+      return 'bg-subtle/70 border-rule text-muted line-through';
     default:
-      return 'bg-blue-50/70 border-blue-200 text-slate-900';
+      return 'bg-accent-soft border-accent/35 text-ink';
   }
 }
 
@@ -353,7 +353,7 @@ export function CalendarView({
   return (
     <div className="space-y-5">
       {/* Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white border border-slate-200/90 rounded-xl px-5 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 aw-card-3d px-5 py-3.5">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -361,7 +361,7 @@ export function CalendarView({
               setSelectedDate(todayDate);
               setCursorDate(todayDate);
             }}
-            className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+            className="px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md whitespace-nowrap"
           >
             Today
           </button>
@@ -370,7 +370,7 @@ export function CalendarView({
               type="button"
               onClick={() => navigateCursor(-1)}
               aria-label="Previous"
-              className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
+              className="p-1.5 text-muted hover:bg-subtle rounded-md"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -378,18 +378,18 @@ export function CalendarView({
               type="button"
               onClick={() => navigateCursor(1)}
               aria-label="Next"
-              className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
+              className="p-1.5 text-muted hover:bg-subtle rounded-md"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
-          <h2 className="text-base font-semibold text-slate-900 font-mono tabular-nums">
+          <h2 className="text-base font-semibold text-ink font-mono tabular-nums">
             {headerTitle}
           </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-subtle border border-rule rounded-md">
             {(['month', 'week', 'day'] as ViewMode[]).map((mode) => (
               <button
                 key={mode}
@@ -397,8 +397,8 @@ export function CalendarView({
                 onClick={() => setViewMode(mode)}
                 className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors ${
                   viewMode === mode
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-surface text-ink shadow-xs'
+                    : 'text-muted hover:text-ink'
                 }`}
               >
                 {mode}
@@ -413,7 +413,7 @@ export function CalendarView({
                 setImportDraftRows([]);
                 setModalMode('import_calendar');
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
               Import Calendar
@@ -423,7 +423,7 @@ export function CalendarView({
           <button
             type="button"
             onClick={() => openModal('academic')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium aw-btn-3d whitespace-nowrap transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
             Holiday / Event
@@ -432,34 +432,34 @@ export function CalendarView({
       </div>
 
       {/* Legend */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600 px-1">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted px-1">
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" /> Attended
+          <span className="w-2.5 h-2.5 rounded-xs bg-safe" /> Attended
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-red-500" /> Missed
+          <span className="w-2.5 h-2.5 rounded-xs bg-crit" /> Missed
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-blue-500" /> Upcoming Class
+          <span className="w-2.5 h-2.5 rounded-xs bg-accent" /> Upcoming Class
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-amber-500" /> Planned Absence
+          <span className="w-2.5 h-2.5 rounded-xs bg-warn" /> Planned Absence
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-rose-400" /> Holiday / Exam
+          <span className="w-2.5 h-2.5 rounded-xs bg-crit/80" /> Holiday / Exam
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-violet-500" /> Productivity Block
+          <span className="w-2.5 h-2.5 rounded-xs bg-stamp" /> Productivity Block
         </span>
       </div>
 
       {actionError && (
-        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-2">
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md flex items-center justify-between gap-2">
           <span>{actionError}</span>
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="text-red-500 hover:text-red-700"
+            className="text-crit/80 hover:text-crit"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -468,20 +468,20 @@ export function CalendarView({
 
       {/* Calendar + Daily Inspector Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-8 bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="xl:col-span-8 aw-card-3d overflow-hidden">
           {viewMode === 'month' && (
             <>
-              <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50">
+              <div className="grid grid-cols-7 border-b border-rule bg-subtle/80">
                 {DAY_LABELS.map((d) => (
                   <div
                     key={d}
-                    className="py-2.5 px-2 text-center text-[11px] font-semibold text-slate-600"
+                    className="py-2.5 px-2 text-center text-[11px] font-semibold text-muted"
                   >
                     {d}
                   </div>
                 ))}
               </div>
-              <div className="grid grid-cols-7 divide-x divide-y divide-slate-100">
+              <div className="grid grid-cols-7 divide-x divide-y divide-rule">
                 {monthGridDates.map((d) => {
                   const sessions = getEffectiveSessionsForDate(d, engineSlice);
                   const dayEvents = academicEvents.filter(
@@ -499,26 +499,26 @@ export function CalendarView({
                       onClick={() => setSelectedDate(d)}
                       className={`min-h-[104px] p-1.5 text-left align-top flex flex-col gap-1 transition-colors ${
                         isSelected
-                          ? 'bg-blue-50/50 ring-1 ring-inset ring-blue-500'
+                          ? 'bg-accent-soft ring-1 ring-inset ring-accent'
                           : isCurrentMonth
-                          ? 'bg-white hover:bg-slate-50/70'
-                          : 'bg-slate-50/60 text-slate-400 hover:bg-slate-100/60'
+                          ? 'bg-surface hover:bg-subtle/60'
+                          : 'bg-subtle/50 text-muted hover:bg-subtle/70'
                       }`}
                     >
                       <div className="flex items-center justify-between w-full">
                         <span
                           className={`text-xs font-mono tabular-nums px-1.5 py-0.5 rounded ${
                             isToday
-                              ? 'bg-blue-600 text-white font-semibold'
+                              ? 'bg-accent text-accent-ink font-semibold'
                               : isCurrentMonth
-                              ? 'text-slate-800'
-                              : 'text-slate-400'
+                              ? 'text-ink'
+                              : 'text-muted/70'
                           }`}
                         >
                           {Number(d.slice(8, 10))}
                         </span>
                         {sessions.length > 0 && (
-                          <span className="text-[10px] font-mono text-slate-400">
+                          <span className="text-[10px] font-mono text-muted">
                             {sessions.length}c
                           </span>
                         )}
@@ -528,7 +528,7 @@ export function CalendarView({
                         {dayEvents.slice(0, 1).map((ev) => (
                           <div
                             key={ev.id}
-                            className="px-1.5 py-0.5 rounded text-[10px] font-medium truncate bg-rose-50 text-rose-800 border border-rose-200"
+                            className="px-1.5 py-0.5 rounded text-[10px] font-medium truncate bg-stamp-soft text-stamp border border-stamp/35"
                           >
                             {ev.title}
                           </div>
@@ -546,13 +546,13 @@ export function CalendarView({
                         {prods.slice(0, 1).map((p) => (
                           <div
                             key={p.id}
-                            className="px-1.5 py-0.5 rounded text-[10px] truncate bg-violet-50 text-violet-800 border border-violet-200"
+                            className="px-1.5 py-0.5 rounded text-[10px] truncate bg-stamp-soft text-stamp border border-stamp/35"
                           >
                             {p.title}
                           </div>
                         ))}
                         {sessions.length + dayEvents.length + prods.length > 3 && (
-                          <div className="text-[10px] text-slate-400 pl-1 font-mono">
+                          <div className="text-[10px] text-muted pl-1 font-mono">
                             +{sessions.length + dayEvents.length + prods.length - 3} more
                           </div>
                         )}
@@ -565,7 +565,7 @@ export function CalendarView({
           )}
 
           {viewMode === 'week' && (
-            <div className="grid grid-cols-1 sm:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+            <div className="grid grid-cols-1 sm:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-rule">
               {weekDates.map((d) => {
                 const sessions = getEffectiveSessionsForDate(d, engineSlice);
                 const dayEvents = academicEvents.filter(
@@ -578,17 +578,21 @@ export function CalendarView({
                   <div
                     key={d}
                     onClick={() => setSelectedDate(d)}
-                    className={`min-h-[340px] p-2.5 cursor-pointer space-y-2 ${
-                      isSelected ? 'bg-blue-50/40' : 'bg-white hover:bg-slate-50/50'
+                    className={`min-h-[340px] p-2.5 cursor-pointer space-y-2 transition-colors ${
+                      isSelected
+                        ? 'bg-accent-soft'
+                        : 'bg-surface hover:bg-subtle/60'
                     }`}
                   >
-                    <div className="pb-2 border-b border-slate-100 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-700">
+                    <div className="pb-2 border-b border-rule flex items-center justify-between">
+                      <span className="text-xs font-semibold text-ink">
                         {DAY_LABELS[dow]}
                       </span>
                       <span
                         className={`text-xs font-mono px-1.5 py-0.5 rounded ${
-                          d === todayDate ? 'bg-blue-600 text-white' : 'text-slate-600'
+                          d === todayDate
+                            ? 'bg-accent text-accent-ink font-semibold'
+                            : 'text-muted'
                         }`}
                       >
                         {d.slice(5)}
@@ -598,7 +602,7 @@ export function CalendarView({
                     {dayEvents.map((ev) => (
                       <div
                         key={ev.id}
-                        className="p-1.5 rounded border border-rose-200 bg-rose-50 text-[11px] text-rose-900 font-medium"
+                        className="p-1.5 rounded border border-stamp/35 bg-stamp-soft text-[11px] text-stamp font-medium"
                       >
                         {ev.title}
                       </div>
@@ -621,7 +625,7 @@ export function CalendarView({
                     {prods.map((p) => (
                       <div
                         key={p.id}
-                        className="p-1.5 rounded border border-violet-200 bg-violet-50 text-[11px] text-violet-900"
+                        className="p-1.5 rounded border border-stamp/35 bg-stamp-soft text-[11px] text-ink"
                       >
                         <div className="font-medium truncate">{p.title}</div>
                         <div className="font-mono text-[10px] opacity-80">
@@ -631,7 +635,7 @@ export function CalendarView({
                     ))}
 
                     {dayEvents.length === 0 && sessions.length === 0 && prods.length === 0 && (
-                      <p className="text-[11px] text-slate-400 pt-2">Free day</p>
+                      <p className="text-[11px] text-muted pt-2">Free day</p>
                     )}
                   </div>
                 );
@@ -641,12 +645,12 @@ export function CalendarView({
 
           {viewMode === 'day' && (
             <div className="p-6 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-rule pb-3">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900 font-mono">
+                  <h3 className="text-base font-semibold text-ink font-mono">
                     {selectedDate} ({DAY_LABELS[getDayOfWeek(selectedDate)]})
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-muted">
                     {selectedContext.isSpecialWorkingDay
                       ? 'Special Working Day'
                       : selectedContext.isHolidayOrExcluded
@@ -660,14 +664,14 @@ export function CalendarView({
                   <button
                     type="button"
                     onClick={() => openModal('extra_class')}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                    className="px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
                   >
                     + Extra Class
                   </button>
                   <button
                     type="button"
                     onClick={() => openModal('productivity')}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                    className="px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
                   >
                     + Productivity Block
                   </button>
@@ -677,7 +681,7 @@ export function CalendarView({
               {selectedSessions.length === 0 &&
               selectedAcademicEvents.length === 0 &&
               selectedProductivity.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500">
+                <div className="py-10 text-center text-xs text-muted">
                   No scheduled classes, holidays, or personal blocks on {selectedDate}.
                 </div>
               ) : (
@@ -685,11 +689,11 @@ export function CalendarView({
                   {selectedAcademicEvents.map((ev) => (
                     <div
                       key={ev.id}
-                      className="p-3 rounded-lg border border-rose-200 bg-rose-50 flex items-center justify-between"
+                      className="p-3 rounded-md border border-stamp/35 bg-stamp-soft flex items-center justify-between"
                     >
                       <div>
-                        <div className="text-xs font-semibold text-rose-900">{ev.title}</div>
-                        <div className="text-[11px] text-rose-700 capitalize">
+                        <div className="text-xs font-semibold text-stamp">{ev.title}</div>
+                        <div className="text-[11px] text-stamp capitalize">
                           {ev.eventType.replace(/_/g, ' ')} ·{' '}
                           {ev.affectsAttendance ? 'Classes excluded' : 'Classes run normally'}
                         </div>
@@ -697,7 +701,7 @@ export function CalendarView({
                       <button
                         type="button"
                         onClick={() => runAction(() => onDeleteAcademicEvent(ev.id), 'Failed to delete event.')}
-                        className="p-1.5 text-rose-500 hover:text-rose-800"
+                        className="p-1.5 text-stamp hover:opacity-75"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -706,7 +710,7 @@ export function CalendarView({
                   {selectedSessions.map((s) => (
                     <div
                       key={s.key}
-                      className={`p-3.5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${getStatusClasses(
+                      className={`p-3.5 rounded-md border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${getStatusClasses(
                         s.status
                       )}`}
                     >
@@ -722,7 +726,7 @@ export function CalendarView({
                           onClick={() =>
                             runAction(() => onMarkAttendance(s, 'attended'), 'Failed to mark attendance.')
                           }
-                          className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-emerald-50 text-emerald-700"
+                          className="px-2.5 py-1 text-xs font-medium bg-surface border border-rule rounded hover:bg-safe-soft text-safe"
                         >
                           Attended
                         </button>
@@ -731,7 +735,7 @@ export function CalendarView({
                           onClick={() =>
                             runAction(() => onMarkAttendance(s, 'missed'), 'Failed to mark attendance.')
                           }
-                          className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-red-50 text-red-700"
+                          className="px-2.5 py-1 text-xs font-medium bg-surface border border-rule rounded hover:bg-crit-soft text-crit"
                         >
                           Missed
                         </button>
@@ -740,7 +744,7 @@ export function CalendarView({
                           onClick={() =>
                             runAction(() => onMarkAttendance(s, 'cancelled'), 'Failed to cancel class.')
                           }
-                          className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-100 text-slate-600"
+                          className="px-2.5 py-1 text-xs font-medium bg-surface border border-rule rounded hover:bg-subtle text-muted"
                         >
                           Cancel
                         </button>
@@ -750,11 +754,11 @@ export function CalendarView({
                   {selectedProductivity.map((p) => (
                     <div
                       key={p.id}
-                      className="p-3 rounded-lg border border-violet-200 bg-violet-50 flex items-center justify-between"
+                      className="p-3 rounded-md border border-stamp/35 bg-stamp-soft flex items-center justify-between"
                     >
                       <div>
-                        <div className="text-xs font-semibold text-violet-900">{p.title}</div>
-                        <div className="text-[11px] text-violet-700 font-mono">
+                        <div className="text-xs font-semibold text-ink">{p.title}</div>
+                        <div className="text-[11px] text-stamp font-mono">
                           {p.startTime}–{p.endTime} · {p.category}
                         </div>
                       </div>
@@ -763,7 +767,7 @@ export function CalendarView({
                         onClick={() =>
                           runAction(() => onDeleteProductivity(p.id), 'Failed to delete productivity block.')
                         }
-                        className="p-1.5 text-violet-500 hover:text-violet-800"
+                        className="p-1.5 text-stamp/80 hover:text-stamp"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -776,14 +780,14 @@ export function CalendarView({
         </div>
 
         {/* Daily Inspector Sidebar */}
-        <div className="xl:col-span-4 bg-white border border-slate-200/90 rounded-xl p-5 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="border-b border-slate-100 pb-3 flex items-start justify-between gap-2">
+        <div className="xl:col-span-4 aw-card-3d p-5 space-y-5">
+          <div className="border-b border-rule pb-3 flex items-start justify-between gap-2">
             <div>
-              <div className="text-xs text-slate-500">Selected Date</div>
-              <h3 className="text-base font-bold text-slate-900 font-mono tabular-nums">
+              <div className="text-xs text-muted">Selected Date</div>
+              <h3 className="text-base font-bold text-ink font-mono tabular-nums">
                 {selectedDate} · {DAY_LABELS[getDayOfWeek(selectedDate)]}
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-muted mt-0.5">
                 {selectedContext.isSpecialWorkingDay
                   ? 'Special Working Day (classes active)'
                   : selectedContext.isHolidayOrExcluded
@@ -793,7 +797,7 @@ export function CalendarView({
                   : 'Weekend / Non-Working Day'}
               </p>
             </div>
-            <CalendarDays className="w-5 h-5 text-blue-600 shrink-0" />
+            <CalendarDays className="w-5 h-5 text-accent shrink-0" />
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -801,21 +805,21 @@ export function CalendarView({
               type="button"
               onClick={() => openModal('extra_class')}
               disabled={subjects.length === 0}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg disabled:opacity-40"
+              className="px-3 py-1.5 text-xs font-medium text-ink bg-subtle/80 border border-rule hover:bg-subtle rounded-md disabled:opacity-40"
             >
               + Extra Class
             </button>
             <button
               type="button"
               onClick={() => openModal('productivity')}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg"
+              className="px-3 py-1.5 text-xs font-medium text-ink bg-subtle/80 border border-rule hover:bg-subtle rounded-md"
             >
               + Productivity Block
             </button>
             <button
               type="button"
               onClick={() => openModal('academic')}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg"
+              className="px-3 py-1.5 text-xs font-medium text-ink bg-subtle/80 border border-rule hover:bg-subtle rounded-md"
             >
               + Holiday / Event
             </button>
@@ -823,15 +827,15 @@ export function CalendarView({
 
           {selectedAcademicEvents.length > 0 && (
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-700">Academic Calendar Events</h4>
+              <h4 className="text-xs font-semibold text-ink">Academic Calendar Events</h4>
               {selectedAcademicEvents.map((ev) => (
                 <div
                   key={ev.id}
-                  className="p-3 rounded-lg border border-rose-200 bg-rose-50/70 flex items-start justify-between gap-2"
+                  className="p-3 rounded-md border border-stamp/35 bg-stamp-soft flex items-start justify-between gap-2"
                 >
                   <div>
-                    <div className="text-xs font-semibold text-rose-900">{ev.title}</div>
-                    <div className="text-[11px] text-rose-700 capitalize">
+                    <div className="text-xs font-semibold text-stamp">{ev.title}</div>
+                    <div className="text-[11px] text-stamp capitalize">
                       {ev.eventType.replace(/_/g, ' ')} ·{' '}
                       {ev.affectsAttendance ? 'Excluded from attendance' : 'Informational'}
                     </div>
@@ -840,7 +844,7 @@ export function CalendarView({
                     type="button"
                     onClick={() => runAction(() => onDeleteAcademicEvent(ev.id), 'Failed to delete event.')}
                     aria-label="Delete event"
-                    className="p-1 text-rose-500 hover:text-rose-800"
+                    className="p-1 text-stamp hover:opacity-75"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -850,11 +854,11 @@ export function CalendarView({
           )}
 
           <div className="space-y-2">
-            <h4 className="text-xs font-semibold text-slate-700">
+            <h4 className="text-xs font-semibold text-ink">
               Scheduled Classes ({selectedSessions.length})
             </h4>
             {selectedSessions.length === 0 ? (
-              <p className="text-xs text-slate-500 py-2">
+              <p className="text-xs text-muted py-2">
                 No classes scheduled on this date.
               </p>
             ) : (
@@ -862,7 +866,7 @@ export function CalendarView({
                 {selectedSessions.map((sess) => (
                   <div
                     key={sess.key}
-                    className={`p-3 rounded-lg border space-y-2 ${getStatusClasses(sess.status)}`}
+                    className={`p-3 rounded-md border space-y-2 ${getStatusClasses(sess.status)}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -878,7 +882,7 @@ export function CalendarView({
                         onClick={() =>
                           runAction(() => onMarkAttendance(sess, 'attended'), 'Failed to mark attendance.')
                         }
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-emerald-700 hover:bg-emerald-50"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-surface border border-rule rounded text-safe hover:bg-safe-soft"
                       >
                         <Check className="w-3 h-3" /> Attended
                       </button>
@@ -887,7 +891,7 @@ export function CalendarView({
                         onClick={() =>
                           runAction(() => onMarkAttendance(sess, 'missed'), 'Failed to mark attendance.')
                         }
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-red-700 hover:bg-red-50"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-surface border border-rule rounded text-crit hover:bg-crit-soft"
                       >
                         <X className="w-3 h-3" /> Missed
                       </button>
@@ -896,7 +900,7 @@ export function CalendarView({
                         onClick={() =>
                           runAction(() => onMarkAttendance(sess, 'cancelled'), 'Failed to cancel class.')
                         }
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-slate-600 hover:bg-slate-100"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-surface border border-rule rounded text-muted hover:bg-subtle"
                       >
                         <Slash className="w-3 h-3" /> Cancel
                       </button>
@@ -909,15 +913,15 @@ export function CalendarView({
 
           {selectedProductivity.length > 0 && (
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-700">Personal Productivity</h4>
+              <h4 className="text-xs font-semibold text-ink">Personal Productivity</h4>
               {selectedProductivity.map((p) => (
                 <div
                   key={p.id}
-                  className="p-3 rounded-lg border border-violet-200 bg-violet-50/70 flex items-center justify-between gap-2"
+                  className="p-3 rounded-md border border-stamp/35 bg-stamp-soft flex items-center justify-between gap-2"
                 >
                   <div>
-                    <div className="text-xs font-semibold text-violet-900">{p.title}</div>
-                    <div className="text-[11px] text-violet-700 font-mono">
+                    <div className="text-xs font-semibold text-ink">{p.title}</div>
+                    <div className="text-[11px] text-stamp font-mono">
                       {p.startTime}–{p.endTime} · {p.category}
                     </div>
                   </div>
@@ -927,7 +931,7 @@ export function CalendarView({
                       runAction(() => onDeleteProductivity(p.id), 'Failed to delete productivity block.')
                     }
                     aria-label="Delete productivity event"
-                    className="p-1 text-violet-500 hover:text-violet-800"
+                    className="p-1 text-stamp/80 hover:text-stamp"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -940,14 +944,14 @@ export function CalendarView({
 
       {/* Modals */}
       {modalMode !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 overflow-y-auto">
           <div
-            className={`bg-white border border-slate-200 rounded-xl w-full p-6 space-y-4 ${
+            className={`aw-card-3d w-full p-6 space-y-4 shadow-lg ${
               modalMode === 'import_calendar' ? 'max-w-4xl max-h-[90vh] overflow-y-auto' : 'max-w-md'
             }`}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-ink">
                 {modalMode === 'import_calendar'
                   ? 'Import Academic Calendar Document'
                   : modalMode === 'academic'
@@ -959,14 +963,14 @@ export function CalendarView({
               <button
                 type="button"
                 onClick={() => setModalMode('none')}
-                className="p-1 text-slate-400 hover:text-slate-700"
+                className="p-1 text-muted hover:text-ink"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {modalError && (
-              <div className="p-2.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+              <div className="p-2.5 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
                 {modalError}
               </div>
             )}
@@ -974,11 +978,11 @@ export function CalendarView({
             {modalMode === 'import_calendar' && onImportAcademicEvents && (
               <div className="space-y-4">
                 <CalendarImporter rows={importDraftRows} onChange={setImportDraftRows} />
-                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <div className="flex justify-end gap-2 pt-2 border-t border-rule">
                   <button
                     type="button"
                     onClick={() => setModalMode('none')}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                    className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
                   >
                     Cancel
                   </button>
@@ -1006,7 +1010,7 @@ export function CalendarView({
                         setImportingEvents(false);
                       }
                     }}
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-medium aw-btn-3d disabled:opacity-50"
                   >
                     {importingEvents
                       ? 'Saving Events...'
@@ -1019,18 +1023,18 @@ export function CalendarView({
             {modalMode === 'academic' && (
               <form onSubmit={submitAcademicEvent} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Title</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Title</label>
                   <input
                     type="text"
                     required
                     value={evTitle}
                     onChange={(e) => setEvTitle(e.target.value)}
                     placeholder="e.g. Diwali Break or Mid-Sem Exam"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                    className="w-full px-3 py-2 bg-surface border border-rule text-ink placeholder:text-muted/70 rounded-md text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Event Type</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Event Type</label>
                   <select
                     value={evType}
                     onChange={(e) => {
@@ -1040,7 +1044,7 @@ export function CalendarView({
                         !['college_event', 'internal_assessment'].includes(next)
                       );
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                   >
                     <option value="public_holiday">Public Holiday</option>
                     <option value="college_holiday">College Holiday</option>
@@ -1054,7 +1058,7 @@ export function CalendarView({
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Start Date</label>
+                    <label className="block text-xs font-medium text-ink mb-1">Start Date</label>
                     <input
                       type="date"
                       value={evStart}
@@ -1063,29 +1067,29 @@ export function CalendarView({
                         setEvStart(nextStart);
                         if (evEnd < nextStart) setEvEnd(nextStart);
                       }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                      className="w-full px-3 py-2 bg-surface border border-rule text-ink rounded-md text-xs font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">End Date</label>
+                    <label className="block text-xs font-medium text-ink mb-1">End Date</label>
                     <input
                       type="date"
                       value={evEnd}
                       min={evStart}
                       onChange={(e) => setEvEnd(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                      className="w-full px-3 py-2 bg-surface border border-rule text-ink rounded-md text-xs font-mono"
                     />
                   </div>
                 </div>
                 {evType === 'special_working_day' ? (
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label className="block text-xs font-medium text-ink mb-1">
                       Timetable Followed
                     </label>
                     <select
                       value={evSubDay}
                       onChange={(e) => setEvSubDay(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                      className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                     >
                       <option value="">Same Weekday Timetable</option>
                       {DAY_LABELS.map((dn, idx) => (
@@ -1096,12 +1100,12 @@ export function CalendarView({
                     </select>
                   </div>
                 ) : (
-                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
                     <input
                       type="checkbox"
                       checked={evAffects}
                       onChange={(e) => setEvAffects(e.target.checked)}
-                      className="rounded border-slate-300 text-blue-600"
+                      className="rounded border-rule accent-[var(--aw-accent)]"
                     />
                     <span>Exclude scheduled classes on these dates</span>
                   </label>
@@ -1110,14 +1114,14 @@ export function CalendarView({
                   <button
                     type="button"
                     onClick={() => setModalMode('none')}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                    className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={modalBusy}
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-medium aw-btn-3d disabled:opacity-50"
                   >
                     {modalBusy ? 'Saving...' : 'Save Event'}
                   </button>
@@ -1128,11 +1132,11 @@ export function CalendarView({
             {modalMode === 'extra_class' && (
               <form onSubmit={submitExtraClass} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Subject</label>
                   <select
                     value={exSubjectId}
                     onChange={(e) => setExSubjectId(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                   >
                     {subjects.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -1143,32 +1147,32 @@ export function CalendarView({
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Start</label>
+                    <label className="block text-xs font-medium text-ink mb-1">Start</label>
                     <input
                       type="time"
                       value={exStart}
                       onChange={(e) => setExStart(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                      className="w-full px-3 py-2 bg-surface border border-rule text-ink rounded-md text-xs font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">End</label>
+                    <label className="block text-xs font-medium text-ink mb-1">End</label>
                     <input
                       type="time"
                       value={exEnd}
                       onChange={(e) => setExEnd(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                      className="w-full px-3 py-2 bg-surface border border-rule text-ink rounded-md text-xs font-mono"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Status</label>
                   <select
                     value={exStatus}
                     onChange={(e) =>
                       setExStatus(e.target.value as 'upcoming' | 'attended' | 'missed')
                     }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                   >
                     <option value="upcoming">Upcoming</option>
                     <option value="attended">Attended</option>
@@ -1176,27 +1180,27 @@ export function CalendarView({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Notes</label>
                   <input
                     type="text"
                     value={exNotes}
                     onChange={(e) => setExNotes(e.target.value)}
                     placeholder="Extra lab or makeup lecture"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                    className="w-full px-3 py-2 bg-surface border border-rule text-ink placeholder:text-muted/70 rounded-md text-xs"
                   />
                 </div>
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => setModalMode('none')}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                    className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={modalBusy}
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-medium aw-btn-3d disabled:opacity-50"
                   >
                     {modalBusy ? 'Adding...' : 'Add Class'}
                   </button>
@@ -1207,22 +1211,22 @@ export function CalendarView({
             {modalMode === 'productivity' && (
               <form onSubmit={submitProductivity} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Task / Session Title</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Task / Session Title</label>
                   <input
                     type="text"
                     required
                     value={prTitle}
                     onChange={(e) => setPrTitle(e.target.value)}
                     placeholder="e.g. Build REST API for Hackathon"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                    className="w-full px-3 py-2 bg-surface border border-rule text-ink placeholder:text-muted/70 rounded-md text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Category</label>
                   <select
                     value={prCat}
                     onChange={(e) => setPrCat(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                   >
                     <option value="coding">Coding</option>
                     <option value="project">Project</option>
@@ -1233,21 +1237,21 @@ export function CalendarView({
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Start</label>
+                    <label className="block text-xs font-medium text-ink mb-1">Start</label>
                     <input
                       type="time"
                       value={prStart}
                       onChange={(e) => setPrStart(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                      className="w-full px-3 py-2 bg-surface border border-rule text-ink rounded-md text-xs font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">End</label>
+                    <label className="block text-xs font-medium text-ink mb-1">End</label>
                     <input
                       type="time"
                       value={prEnd}
                       onChange={(e) => setPrEnd(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                      className="w-full px-3 py-2 bg-surface border border-rule text-ink rounded-md text-xs font-mono"
                     />
                   </div>
                 </div>
@@ -1255,14 +1259,14 @@ export function CalendarView({
                   <button
                     type="button"
                     onClick={() => setModalMode('none')}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                    className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={modalBusy}
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-medium aw-btn-3d disabled:opacity-50"
                   >
                     {modalBusy ? 'Saving...' : 'Save Block'}
                   </button>

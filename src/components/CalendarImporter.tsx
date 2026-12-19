@@ -215,18 +215,18 @@ export function CalendarImporter({ rows, onChange }: Props) {
 
   return (
     <div className="space-y-4">
-      <div className="border border-dashed border-slate-300 bg-slate-50/70 rounded-lg p-5 space-y-4">
+      <div className="border border-dashed border-rule bg-subtle/60 rounded-md p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1">
-            <h4 className="text-sm font-semibold text-slate-900">
+            <h4 className="text-sm font-semibold text-ink">
               Import Academic Calendar (Holidays, Exams, Special Working Days)
             </h4>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-muted">
               Upload your college calendar PDF, image, or Excel sheet,{' '}
               <button
                 type="button"
                 onClick={() => setShowPasteBox((v) => !v)}
-                className="text-blue-600 hover:underline font-medium"
+                className="text-accent hover:underline font-medium"
               >
                 {showPasteBox ? 'hide paste box' : 'paste calendar text'}
               </button>
@@ -234,7 +234,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer transition-colors whitespace-nowrap shrink-0">
+            <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium aw-btn-3d cursor-pointer transition-colors whitespace-nowrap shrink-0">
               {extracting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -258,7 +258,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
               <button
                 type="button"
                 onClick={cancelExtraction}
-                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
                 Cancel
@@ -267,7 +267,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
             <button
               type="button"
               onClick={addManualEvent}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Event
@@ -276,20 +276,20 @@ export function CalendarImporter({ rows, onChange }: Props) {
         </div>
 
         {showPasteBox && (
-          <div className="pt-3 border-t border-slate-200 space-y-2">
+          <div className="pt-3 border-t border-rule space-y-2">
             <textarea
               rows={4}
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
               placeholder="Paste academic calendar events (e.g. 2026-12-25 Christmas Holiday, 2027-01-12 to 2027-01-20 End Semester Exams)..."
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-900"
+              className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
             />
             <div className="flex justify-end">
               <button
                 type="button"
                 disabled={extracting || !pastedText.trim()}
                 onClick={handleParseText}
-                className="px-4 py-1.5 text-xs font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg disabled:opacity-50"
+                className="px-4 py-1.5 text-xs font-medium aw-btn-3d disabled:opacity-50 transition-colors"
               >
                 Extract from Text
               </button>
@@ -299,14 +299,14 @@ export function CalendarImporter({ rows, onChange }: Props) {
       </div>
 
       {error && (
-        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <span>{error}</span>
           {lastFile && (
             <button
               type="button"
               disabled={extracting}
               onClick={() => processFile(lastFile)}
-              className="px-3 py-1.5 text-xs font-medium text-red-800 bg-white border border-red-200 hover:bg-red-100 rounded-md whitespace-nowrap self-start sm:self-auto"
+              className="px-3 py-1.5 text-xs font-medium text-crit bg-surface border border-red-200 dark:border-red-500/40 hover:bg-crit-soft rounded-md whitespace-nowrap self-start sm:self-auto"
             >
               Retry Upload
             </button>
@@ -314,16 +314,16 @@ export function CalendarImporter({ rows, onChange }: Props) {
         </div>
       )}
       {notice && (
-        <div className="p-3 text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg">
+        <div className="p-3 text-xs text-accent bg-accent-soft border border-accent/30 rounded-md">
           {notice}
         </div>
       )}
 
       {rows.length > 0 ? (
-        <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white">
+        <div className="border border-rule rounded-md overflow-x-auto bg-surface">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <tr className="border-b border-rule bg-subtle/80 text-muted">
                 <th className="py-2.5 px-3 font-medium">Event Title</th>
                 <th className="py-2.5 px-3 font-medium">Category</th>
                 <th className="py-2.5 px-3 font-medium">Start</th>
@@ -332,16 +332,16 @@ export function CalendarImporter({ rows, onChange }: Props) {
                 <th className="py-2.5 px-3 font-medium text-right">Remove</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-rule">
               {rows.map((ev) => (
-                <tr key={ev.id} className="hover:bg-slate-50/60">
+                <tr key={ev.id} className="hover:bg-subtle/60">
                   <td className="py-2 px-3 min-w-[160px]">
                     <input
                       type="text"
                       value={ev.title}
                       onChange={(e) => updateRow(ev.id, { title: e.target.value })}
                       placeholder="e.g. Republic Day"
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs text-slate-900"
+                      className="w-full px-2.5 py-1.5 border border-rule rounded bg-surface text-xs text-ink placeholder:text-muted/70"
                     />
                   </td>
                   <td className="py-2 px-3">
@@ -355,7 +355,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
                           affectsAttendance: opt ? opt.defaultAffects : ev.affectsAttendance,
                         });
                       }}
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 bg-white"
+                      className="px-2 py-1.5 border border-rule rounded text-xs text-ink bg-surface"
                     >
                       {EVENT_TYPE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -374,7 +374,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
                           endDate: ev.endDate < e.target.value ? e.target.value : ev.endDate,
                         })
                       }
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900"
+                      className="px-2 py-1.5 border border-rule rounded bg-surface text-xs font-mono text-ink"
                     />
                   </td>
                   <td className="py-2 px-3">
@@ -382,7 +382,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
                       type="date"
                       value={ev.endDate}
                       onChange={(e) => updateRow(ev.id, { endDate: e.target.value })}
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900"
+                      className="px-2 py-1.5 border border-rule rounded bg-surface text-xs font-mono text-ink"
                     />
                   </td>
                   <td className="py-2 px-3">
@@ -395,7 +395,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
                               e.target.value === '' ? null : Number(e.target.value),
                           })
                         }
-                        className="px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 bg-white"
+                        className="px-2 py-1.5 border border-rule rounded text-xs text-ink bg-surface"
                       >
                         <option value="">Same Day Schedule</option>
                         {DAY_NAMES.map((dn, idx) => (
@@ -405,14 +405,14 @@ export function CalendarImporter({ rows, onChange }: Props) {
                         ))}
                       </select>
                     ) : (
-                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer">
                         <input
                           type="checkbox"
                           checked={ev.affectsAttendance}
                           onChange={(e) =>
                             updateRow(ev.id, { affectsAttendance: e.target.checked })
                           }
-                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          className="rounded border-rule accent-[var(--aw-accent)] focus:ring-accent/25"
                         />
                         <span>Excludes classes</span>
                       </label>
@@ -423,7 +423,7 @@ export function CalendarImporter({ rows, onChange }: Props) {
                       type="button"
                       onClick={() => removeRow(ev.id)}
                       aria-label="Remove event"
-                      className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
+                      className="p-1.5 text-muted hover:text-crit rounded transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -434,8 +434,8 @@ export function CalendarImporter({ rows, onChange }: Props) {
           </table>
         </div>
       ) : (
-        <div className="p-6 text-center border border-slate-200 rounded-lg bg-white">
-          <p className="text-xs text-slate-500">
+        <div className="p-6 text-center border border-rule rounded-md bg-surface">
+          <p className="text-xs text-muted">
             No academic calendar events added yet. You can import a calendar document or add holidays and exam dates later from the Calendar tab.
           </p>
         </div>

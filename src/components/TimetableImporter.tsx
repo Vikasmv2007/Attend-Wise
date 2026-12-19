@@ -249,16 +249,16 @@ export function TimetableImporter({
 
   return (
     <div className="space-y-4">
-      <div className="border border-dashed border-slate-300 bg-slate-50/70 rounded-lg p-5 space-y-4">
+      <div className="border border-dashed border-rule bg-subtle/60 rounded-md p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1">
-            <h4 className="text-sm font-semibold text-slate-900">
+            <h4 className="text-sm font-semibold text-ink">
               Upload Weekly Timetable (Image, PDF, Excel, or CSV)
             </h4>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-muted">
               Extracts subjects, faculty names, codes, rooms, and all weekly slots so you can verify and edit before saving.
             </p>
-            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-muted">
               <span className="inline-flex items-center gap-1.5">
                 <ImageIcon className="w-3.5 h-3.5" /> PNG / JPG / WebP
               </span>
@@ -271,7 +271,7 @@ export function TimetableImporter({
               <button
                 type="button"
                 onClick={() => setShowPasteBox((v) => !v)}
-                className="text-blue-600 hover:underline font-medium"
+                className="text-accent hover:underline font-medium"
               >
                 {showPasteBox ? 'Hide paste box' : 'Or paste timetable text'}
               </button>
@@ -279,7 +279,7 @@ export function TimetableImporter({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer transition-colors whitespace-nowrap shrink-0">
+            <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium aw-btn-3d cursor-pointer transition-colors whitespace-nowrap shrink-0">
               {extracting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -303,7 +303,7 @@ export function TimetableImporter({
               <button
                 type="button"
                 onClick={cancelExtraction}
-                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
                 Cancel
@@ -312,7 +312,7 @@ export function TimetableImporter({
             <button
               type="button"
               onClick={addManualRow}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Slot
@@ -321,20 +321,20 @@ export function TimetableImporter({
         </div>
 
         {showPasteBox && (
-          <div className="pt-3 border-t border-slate-200 space-y-2">
+          <div className="pt-3 border-t border-rule space-y-2">
             <textarea
               rows={4}
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
               placeholder="Paste rows from your timetable (e.g. Monday 09:00-10:00 Java Programming Room 204)..."
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-900"
+              className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
             />
             <div className="flex justify-end">
               <button
                 type="button"
                 disabled={extracting || !pastedText.trim()}
                 onClick={handleParseText}
-                className="px-4 py-1.5 text-xs font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg disabled:opacity-50"
+                className="px-4 py-1.5 text-xs font-medium aw-btn-3d disabled:opacity-50 transition-colors"
               >
                 Extract from Text
               </button>
@@ -344,14 +344,14 @@ export function TimetableImporter({
       </div>
 
       {error && (
-        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <span>{error}</span>
           {lastFile && (
             <button
               type="button"
               disabled={extracting}
               onClick={() => processFile(lastFile)}
-              className="px-3 py-1.5 text-xs font-medium text-red-800 bg-white border border-red-200 hover:bg-red-100 rounded-md whitespace-nowrap self-start sm:self-auto"
+              className="px-3 py-1.5 text-xs font-medium text-crit bg-surface border border-red-200 dark:border-red-500/40 hover:bg-crit-soft rounded-md whitespace-nowrap self-start sm:self-auto"
             >
               Retry Upload
             </button>
@@ -360,16 +360,16 @@ export function TimetableImporter({
       )}
 
       {extractedNotice && (
-        <div className="p-3 text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg">
+        <div className="p-3 text-xs text-accent bg-accent-soft border border-accent/30 rounded-md">
           {extractedNotice}
         </div>
       )}
 
       {rows.length > 0 ? (
-        <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white">
+        <div className="border border-rule rounded-md overflow-x-auto bg-surface">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <tr className="border-b border-rule bg-subtle/80 text-muted">
                 <th className="py-2.5 px-3 font-medium">Subject</th>
                 <th className="py-2.5 px-3 font-medium">Code</th>
                 <th className="py-2.5 px-3 font-medium">Faculty</th>
@@ -381,9 +381,9 @@ export function TimetableImporter({
                 <th className="py-2.5 px-3 font-medium text-right">Remove</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-rule">
               {rows.map((row) => (
-                <tr key={row.id} className="hover:bg-slate-50/60">
+                <tr key={row.id} className="hover:bg-subtle/60">
                   <td className="py-2 px-3 min-w-[165px]">
                     <input
                       type="text"
@@ -391,7 +391,7 @@ export function TimetableImporter({
                       value={row.subjectName}
                       onChange={(e) => updateRow(row.id, { subjectName: e.target.value })}
                       placeholder="e.g. Java Programming"
-                      className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      className="w-full px-2 py-1.5 border border-rule rounded bg-surface text-xs text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </td>
                   <td className="py-2 px-2">
@@ -400,7 +400,7 @@ export function TimetableImporter({
                       value={row.subjectCode}
                       onChange={(e) => updateRow(row.id, { subjectCode: e.target.value })}
                       placeholder="Code"
-                      className="w-20 px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="w-20 px-2 py-1.5 border border-rule rounded bg-surface text-xs font-mono text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </td>
                   <td className="py-2 px-2">
@@ -409,14 +409,14 @@ export function TimetableImporter({
                       value={row.instructor}
                       onChange={(e) => updateRow(row.id, { instructor: e.target.value })}
                       placeholder="Faculty"
-                      className="w-28 px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="w-28 px-2 py-1.5 border border-rule rounded bg-surface text-xs text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </td>
                   <td className="py-2 px-2">
                     <select
                       value={row.dayOfWeek}
                       onChange={(e) => updateRow(row.id, { dayOfWeek: Number(e.target.value) })}
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="px-2 py-1.5 border border-rule rounded text-xs text-ink bg-surface focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     >
                       {DAY_NAMES.map((name, idx) => (
                         <option key={name} value={idx}>
@@ -430,7 +430,7 @@ export function TimetableImporter({
                       type="time"
                       value={row.startTime}
                       onChange={(e) => updateRow(row.id, { startTime: e.target.value })}
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="px-2 py-1.5 border border-rule rounded bg-surface text-xs font-mono text-ink focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </td>
                   <td className="py-2 px-2">
@@ -438,7 +438,7 @@ export function TimetableImporter({
                       type="time"
                       value={row.endTime}
                       onChange={(e) => updateRow(row.id, { endTime: e.target.value })}
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="px-2 py-1.5 border border-rule rounded bg-surface text-xs font-mono text-ink focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </td>
                   <td className="py-2 px-2">
@@ -449,7 +449,7 @@ export function TimetableImporter({
                           sessionType: e.target.value as 'lecture' | 'lab' | 'tutorial',
                         })
                       }
-                      className="px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="px-2 py-1.5 border border-rule rounded text-xs text-ink bg-surface focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     >
                       <option value="lecture">Lecture</option>
                       <option value="lab">Lab</option>
@@ -462,7 +462,7 @@ export function TimetableImporter({
                       value={row.room}
                       onChange={(e) => updateRow(row.id, { room: e.target.value })}
                       placeholder="Room"
-                      className="w-24 px-2 py-1.5 border border-slate-200 rounded text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="w-24 px-2 py-1.5 border border-rule rounded bg-surface text-xs text-ink placeholder:text-muted/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent"
                     />
                   </td>
                   <td className="py-2 px-3 text-right">
@@ -470,7 +470,7 @@ export function TimetableImporter({
                       type="button"
                       onClick={() => removeRow(row.id)}
                       aria-label="Remove slot"
-                      className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
+                      className="p-1.5 text-muted hover:text-crit rounded transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -488,8 +488,8 @@ export function TimetableImporter({
           )}
         </div>
       ) : (
-        <div className="p-6 text-center border border-slate-200 rounded-lg bg-white">
-          <p className="text-xs text-slate-500">
+        <div className="p-6 text-center border border-rule rounded-md bg-surface">
+          <p className="text-xs text-muted">
             No weekly classes added yet. Upload a timetable image/PDF/Excel file or click &ldquo;Add Slot&rdquo; to build your schedule manually.
           </p>
         </div>

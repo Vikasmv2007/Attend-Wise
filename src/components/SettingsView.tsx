@@ -5,12 +5,15 @@ import {
   Download,
   Loader2,
   MapPin,
+  Moon,
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Sun,
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useTheme } from '../context/ThemeContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
 import { getLocalTodayISO } from '../lib/attendanceEngine.ts';
 import { requestBrowserCoordinates } from '../lib/geolocation.ts';
@@ -49,6 +52,7 @@ export function SettingsView({
   onReopenOnboarding,
 }: Props) {
   const { getToken } = useAuth();
+  const { theme, setTheme } = useTheme();
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -234,86 +238,142 @@ export function SettingsView({
     <div className="space-y-6 max-w-4xl">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Settings, Location &amp; Data</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Manage institutional rules, location-assisted confirmation, notifications, and semester backups.
+          <h1 className="text-xl font-bold font-display text-ink tracking-tight">
+            Settings, Location &amp; Data
+          </h1>
+          <p className="text-xs text-muted mt-0.5">
+            Manage appearance, institutional rules, location-assisted confirmation, notifications, and semester backups.
           </p>
         </div>
         <button
           type="button"
           onClick={onReopenOnboarding}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg self-start"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md self-start whitespace-nowrap shrink-0 transition-colors"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           Re-import Timetable / Setup
         </button>
       </div>
 
+      {/* Appearance / Theme */}
+      <div className="aw-card-3d p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-ink">Appearance</h2>
+          <p className="text-xs text-muted mt-0.5">
+            Choose between light and dark mode. Your preference is saved on this device.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md">
+          <button
+            type="button"
+            onClick={() => setTheme('light')}
+            className={`flex items-center gap-3 px-4 py-3 rounded-md border text-left transition-colors ${
+              theme === 'light'
+                ? 'bg-accent-soft border-accent text-accent ring-1 ring-accent/25'
+                : 'bg-subtle/60 border-rule text-ink hover:bg-subtle'
+            }`}
+          >
+            <Sun className="w-4 h-4 shrink-0" />
+            <div>
+              <div className="text-xs font-semibold">Light Mode</div>
+              <div className="text-[11px] opacity-75">Crisp daylight canvas</div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme('dark')}
+            className={`flex items-center gap-3 px-4 py-3 rounded-md border text-left transition-colors ${
+              theme === 'dark'
+                ? 'bg-accent-soft border-accent text-accent ring-1 ring-accent/25'
+                : 'bg-subtle/60 border-rule text-ink hover:bg-subtle'
+            }`}
+          >
+            <Moon className="w-4 h-4 shrink-0" />
+            <div>
+              <div className="text-xs font-semibold">Dark Mode</div>
+              <div className="text-[11px] opacity-75">Low-glare obsidian UI</div>
+            </div>
+          </button>
+        </div>
+      </div>
+
       {statusMsg && (
-        <div className="p-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
+        <div className="p-3 text-xs text-safe bg-safe-soft border border-safe/30 rounded-md">
           {statusMsg}
         </div>
       )}
       {errorMsg && (
-        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
           {errorMsg}
         </div>
       )}
 
       <form onSubmit={handleSaveSettings} className="space-y-6">
         {/* Academic Profile */}
-        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <h2 className="text-base font-semibold text-slate-900">Academic Profile &amp; Term Rules</h2>
+        <div className="aw-card-3d p-6 space-y-4">
+          <h2 className="text-base font-semibold text-ink">
+            Academic Profile &amp; Term Rules
+          </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Full Name
+              </label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">College Name</label>
+              <label className="block text-xs font-medium text-ink mb-1">
+                College Name
+              </label>
               <input
                 type="text"
                 value={collegeName}
                 onChange={(e) => setCollegeName(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Department</label>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Department
+              </label>
               <input
                 type="text"
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Semester</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Semester
+                </label>
                 <input
                   type="text"
                   value={semester}
                   onChange={(e) => setSemester(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Section</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Section
+                </label>
                 <input
                   type="text"
                   value={section}
                   onChange={(e) => setSection(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-ink mb-1">
                 Default Minimum Attendance (%)
               </label>
               <input
@@ -326,43 +386,49 @@ export function SettingsView({
                   const val = Number(e.target.value);
                   setDefaultMinAttendance(Number.isFinite(val) ? val : 0);
                 }}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Term Start</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Term Start
+                </label>
                 <input
                   type="date"
                   value={semesterStartDate}
                   onChange={(e) => setSemesterStartDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Term End</label>
+                <label className="block text-xs font-medium text-ink mb-1">
+                  Term End
+                </label>
                 <input
                   type="date"
                   value={semesterEndDate}
                   onChange={(e) => setSemesterEndDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                  className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
                 />
               </div>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-2">Working Days</label>
+            <label className="block text-xs font-medium text-ink mb-2">
+              Working Days
+            </label>
             <div className="flex flex-wrap gap-2">
               {WEEKDAYS.map((wd) => (
                 <button
                   key={wd.value}
                   type="button"
                   onClick={() => toggleDay(wd.value)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors ${
                     workingDays.includes(wd.value)
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white text-slate-600 border-slate-200'
+                      ? 'bg-accent text-accent-ink border-accent'
+                      : 'bg-surface text-muted border-rule hover:bg-subtle'
                   }`}
                 >
                   {wd.label}
@@ -373,32 +439,32 @@ export function SettingsView({
         </div>
 
         {/* Location-Assisted Attendance Detection */}
-        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="aw-card-3d p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-blue-600" />
-              <h2 className="text-base font-semibold text-slate-900">
+              <MapPin className="w-4 h-4 text-accent" />
+              <h2 className="text-base font-semibold text-ink">
                 Location-Assisted Attendance Confirmation
               </h2>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-ink cursor-pointer">
               <input
                 type="checkbox"
                 checked={locSettings.enabled}
                 onChange={(e) => setLocSettings({ ...locSettings, enabled: e.target.checked })}
-                className="rounded border-slate-300 text-blue-600"
+                className="rounded border-rule accent-[var(--aw-accent)]"
               />
               <span>Enable campus check-in prompts</span>
             </label>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+          <div className="p-3.5 rounded-md bg-subtle/70 border border-rule text-xs text-muted flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-safe mt-0.5 shrink-0" />
             <div className="space-y-1">
               <p>
                 Location is used strictly as a confirmation aid during scheduled class windows and is never tracked continuously in the background or shared with third parties.
               </p>
-              <p className="text-slate-500">
+              <p className="text-muted">
                 Being on campus does not automatically mark classroom attendance — you will always be asked to confirm (&ldquo;Yes, I&apos;m attending&rdquo; / &ldquo;No&rdquo;).
               </p>
             </div>
@@ -406,17 +472,21 @@ export function SettingsView({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Campus Label</label>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Campus Label
+              </label>
               <input
                 type="text"
                 value={locSettings.collegeName}
                 onChange={(e) => setLocSettings({ ...locSettings, collegeName: e.target.value })}
                 placeholder="Main Engineering Campus"
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Latitude</label>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Latitude
+              </label>
               <input
                 type="number"
                 step="any"
@@ -430,11 +500,13 @@ export function SettingsView({
                   });
                 }}
                 placeholder="e.g. 12.9237"
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Longitude</label>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Longitude
+              </label>
               <input
                 type="number"
                 step="any"
@@ -448,15 +520,15 @@ export function SettingsView({
                   });
                 }}
                 placeholder="e.g. 77.4987"
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                className="w-full px-3 py-2 border border-rule rounded-md text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
               />
             </div>
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
             <div className="flex-1 max-w-xs">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Geofence Radius: <span className="font-mono">{locSettings.radiusMeters}m</span>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Geofence Radius: <span className="font-mono tabular-nums">{locSettings.radiusMeters}m</span>
               </label>
               <input
                 type="range"
@@ -467,7 +539,7 @@ export function SettingsView({
                 onChange={(e) =>
                   setLocSettings({ ...locSettings, radiusMeters: Number(e.target.value) })
                 }
-                className="w-full accent-blue-600"
+                className="w-full accent-[var(--aw-accent)]"
               />
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -475,7 +547,7 @@ export function SettingsView({
                 type="button"
                 disabled={locLoading}
                 onClick={handleCaptureGPS}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md whitespace-nowrap"
               >
                 {locLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
                 Set Campus Location from GPS
@@ -484,15 +556,15 @@ export function SettingsView({
                 type="button"
                 onClick={onCheckCampusProximity}
                 disabled={!locSettings.enabled || locSettings.lat === null || locSettings.lng === null}
-                className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg disabled:opacity-40"
+                className="px-3.5 py-2 text-xs font-medium text-accent bg-accent-soft border border-accent/30 hover:bg-accent-soft rounded-md disabled:opacity-40 whitespace-nowrap"
               >
                 Check Campus Proximity Now
               </button>
             </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 flex items-center gap-2 text-xs text-slate-500">
-            <QrCode className="w-4 h-4 text-slate-400 shrink-0" />
+          <div className="pt-2 border-t border-rule flex items-center gap-2 text-xs text-muted">
+            <QrCode className="w-4 h-4 text-muted shrink-0" />
             <span>
               Future enhancement ready: college-authorized QR attendance check-ins can attach directly to attendance verification logs.
             </span>
@@ -500,16 +572,18 @@ export function SettingsView({
         </div>
 
         {/* Notifications */}
-        <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="aw-card-3d p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Bell className="w-4 h-4 text-blue-600" />
-              <h2 className="text-base font-semibold text-slate-900">Notifications &amp; Reminders</h2>
+              <Bell className="w-4 h-4 text-accent" />
+              <h2 className="text-base font-semibold text-ink">
+                Notifications &amp; Reminders
+              </h2>
             </div>
             <button
               type="button"
               onClick={requestBrowserNotifications}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg self-start"
+              className="px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md self-start whitespace-nowrap"
             >
               Enable Browser Notifications
             </button>
@@ -526,12 +600,12 @@ export function SettingsView({
                 ['examReminders', 'Examination & assessment reminders'],
               ] as const
             ).map(([key, label]) => (
-              <label key={key} className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+              <label key={key} className="flex items-center gap-2.5 text-ink cursor-pointer">
                 <input
                   type="checkbox"
                   checked={notifPrefs[key]}
                   onChange={(e) => setNotifPrefs({ ...notifPrefs, [key]: e.target.checked })}
-                  className="rounded border-slate-300 text-blue-600"
+                  className="rounded border-rule accent-[var(--aw-accent)]"
                 />
                 <span>{label}</span>
               </label>
@@ -539,7 +613,7 @@ export function SettingsView({
           </div>
 
           <div className="max-w-xs">
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block text-xs font-medium text-ink mb-1">
               Reminder Lead Time (minutes before class)
             </label>
             <input
@@ -554,7 +628,7 @@ export function SettingsView({
                   reminderMinutesBefore: Number.isFinite(val) ? val : 15,
                 });
               }}
-              className="w-32 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono"
+              className="w-32 px-3 py-1.5 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
             />
           </div>
         </div>
@@ -563,7 +637,7 @@ export function SettingsView({
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+            className="px-5 py-2.5 text-xs font-medium aw-btn-3d disabled:opacity-50 transition-colors"
           >
             {saving ? 'Saving...' : 'Save All Settings'}
           </button>
@@ -571,10 +645,12 @@ export function SettingsView({
       </form>
 
       {/* Data Export, Restore & Semester Archives */}
-      <div className="bg-white border border-slate-200/90 rounded-xl p-6 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="aw-card-3d p-6 space-y-5">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">Data Backup &amp; Semester Records</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h2 className="text-base font-semibold text-ink">
+            Data Backup &amp; Semester Records
+          </h2>
+          <p className="text-xs text-muted mt-0.5">
             Export your complete attendance history and timetable as JSON, restore from a backup, or archive completed semesters.
           </p>
         </div>
@@ -583,23 +659,23 @@ export function SettingsView({
           <button
             type="button"
             onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
           >
             <Download className="w-3.5 h-3.5" />
             Export JSON Backup
           </button>
 
-          <label className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md cursor-pointer">
             <Upload className="w-3.5 h-3.5" />
             Restore JSON Backup
             <input type="file" accept="application/json,.json" className="hidden" onChange={handleRestore} />
           </label>
         </div>
 
-        <div className="pt-4 border-t border-slate-100 space-y-3">
+        <div className="pt-4 border-t border-rule space-y-3">
           <div className="flex flex-wrap items-end gap-2">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-ink mb-1">
                 Archive Current Semester Snapshot
               </label>
               <input
@@ -607,13 +683,13 @@ export function SettingsView({
                 value={archiveName}
                 onChange={(e) => setArchiveName(e.target.value)}
                 placeholder="e.g. Fall 2026 - Sem 5"
-                className="w-60 px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                className="w-60 px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
               />
             </div>
             <button
               type="button"
               onClick={handleArchiveSemester}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium aw-btn-3d transition-colors"
             >
               <Archive className="w-3.5 h-3.5" />
               Save Snapshot
@@ -621,16 +697,16 @@ export function SettingsView({
           </div>
 
           {semesterArchives.length > 0 && (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+            <div className="divide-y divide-rule border border-rule rounded-md overflow-hidden">
               {semesterArchives.map((arch) => (
-                <div key={arch.id} className="px-4 py-2.5 flex items-center justify-between text-xs">
+                <div key={arch.id} className="px-4 py-2.5 flex items-center justify-between text-xs bg-surface/40">
                   <div>
-                    <span className="font-semibold text-slate-900">{arch.semesterName}</span>{' '}
-                    <span className="text-slate-500">
+                    <span className="font-semibold text-ink">{arch.semesterName}</span>{' '}
+                    <span className="text-muted">
                       · {arch.startDate || '—'} to {arch.endDate || '—'}
                     </span>
                   </div>
-                  <span className="font-mono font-semibold text-slate-800">
+                  <span className="font-mono tabular-nums font-semibold text-ink">
                     {Number(arch.overallPercentage ?? 0).toFixed(2)}%
                   </span>
                 </div>

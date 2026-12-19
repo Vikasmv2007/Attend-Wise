@@ -83,54 +83,95 @@ export function DashboardView({
     }
   };
 
+  const pct = overallSummary.overallPercentage ?? 0;
+  const radius = 26;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset =
+    circumference - (Math.min(100, Math.max(0, pct)) / 100) * circumference;
+
+  const ringStrokeClass =
+    overallSummary.overallStatus === 'critical'
+      ? 'stroke-crit'
+      : overallSummary.overallStatus === 'warning'
+      ? 'stroke-warn'
+      : overallSummary.overallStatus === 'safe'
+      ? 'stroke-safe'
+      : 'stroke-accent';
+
+  const statusText =
+    overallSummary.overallStatus === 'critical'
+      ? 'Below target'
+      : overallSummary.overallStatus === 'warning'
+      ? 'Near limit'
+      : overallSummary.overallStatus === 'safe'
+      ? 'On track'
+      : 'No classes yet';
+
+  const statusColorClass =
+    overallSummary.overallStatus === 'critical'
+      ? 'text-crit'
+      : overallSummary.overallStatus === 'warning'
+      ? 'text-warn'
+      : overallSummary.overallStatus === 'safe'
+      ? 'text-safe'
+      : 'text-muted';
+
+  const conductedTotal = overallSummary.totalConducted;
+  const attendedRatio =
+    conductedTotal > 0
+      ? Math.min(100, (overallSummary.totalAttended / conductedTotal) * 100)
+      : 0;
+
   return (
-    <div className="space-y-6">
-      {/* Header Summary Strip */}
+    <div className="space-y-8">
+      {/* Page Heading */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">
-            {collegeName || 'Academic Term'}
-            {semester ? ` · ${semester}` : ''}
-            {` · ${todayDate}`}
-          </p>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            {studentName ? `${studentName}'s Attendance Overview` : 'Attendance Overview'}
+          <h1 className="text-2xl sm:text-[28px] font-bold text-ink tracking-[-0.02em] font-display leading-tight">
+            {studentName ? `${studentName}'s attendance` : 'Attendance overview'}
           </h1>
+          <p className="text-xs text-muted mt-1">
+            {[collegeName || 'Current term', semester, todayDate]
+              .filter(Boolean)
+              .join(', ')}
+          </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {locationEnabled && onCheckCampusProximity && (
             <button
               type="button"
               onClick={onCheckCampusProximity}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+              className="aw-btn-3d-secondary inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
             >
-              <MapPin className="w-3.5 h-3.5 text-blue-600" />
-              Check Campus Location
+              <MapPin className="w-3.5 h-3.5 text-accent" />
+              Check location
             </button>
           )}
           <button
             type="button"
             onClick={() => onNavigate('absence')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+            className="aw-btn-3d px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
           >
-            Simulate Absence
+            Simulate absence
           </button>
         </div>
       </div>
 
-      {/* Location-Assisted Confirmation Banner (when triggered inside campus geofence) */}
+      {/* Location-Assisted Confirmation Banner */}
       {locationPromptSession && (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="bg-accent-soft border border-accent/30 rounded-md p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="flex items-start gap-3">
-            <MapPin className="w-5 h-5 text-blue-600 mt-0.5 shrink-0" />
+            <MapPin className="w-5 h-5 text-accent mt-0.5 shrink-0" />
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Location-Assisted Attendance Check
+              <h3 className="text-sm font-semibold text-ink font-display">
+                Confirm attendance from campus
               </h3>
-              <p className="text-xs text-slate-700 mt-0.5">
-                You appear to be within your campus geofence during{' '}
-                <span className="font-semibold">{locationPromptSession.subjectName}</span> (
-                {locationPromptSession.startTime}–{locationPromptSession.endTime}). Are you attending this class?
+              <p className="text-xs text-muted mt-0.5">
+                You are inside your campus area during{' '}
+                <span className="font-semibold text-ink">
+                  {locationPromptSession.subjectName}
+                </span>{' '}
+                ({locationPromptSession.startTime}–{locationPromptSession.endTime}).
               </p>
             </div>
           </div>
@@ -138,228 +179,213 @@ export function DashboardView({
             <button
               type="button"
               disabled={busyKey === locationPromptSession.key}
-              onClick={() => handleMark(locationPromptSession, 'attended', 'location_assisted')}
-              className="px-3.5 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap"
+              onClick={() =>
+                handleMark(locationPromptSession, 'attended', 'location_assisted')
+              }
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-safe hover:opacity-90 rounded-md whitespace-nowrap transition-opacity duration-150"
             >
-              Yes, I&apos;m attending
+              Mark attended
             </button>
             <button
               type="button"
               disabled={busyKey === locationPromptSession.key}
-              onClick={() => handleMark(locationPromptSession, 'missed', 'location_assisted')}
-              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              onClick={() =>
+                handleMark(locationPromptSession, 'missed', 'location_assisted')
+              }
+              className="px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md whitespace-nowrap transition-colors duration-150"
             >
-              No, I&apos;m not attending
+              Not attending
             </button>
           </div>
         </div>
       )}
 
-      {/* Primary KPI Grid — Focal Attendance Gauge + 3 Structural Cards */}
-      {(() => {
-        const pct = overallSummary.overallPercentage ?? 0;
-        const radius = 24;
-        const circumference = 2 * Math.PI * radius;
-        const dashOffset = circumference - (Math.min(100, Math.max(0, pct)) / 100) * circumference;
-        const ringColor =
-          overallSummary.overallStatus === 'critical'
-            ? '#F87171'
-            : overallSummary.overallStatus === 'warning'
-            ? '#FBBF24'
-            : overallSummary.overallStatus === 'safe'
-            ? '#34D399'
-            : '#60A5FA';
-        const statusText =
-          overallSummary.overallStatus === 'critical'
-            ? 'Critical'
-            : overallSummary.overallStatus === 'warning'
-            ? 'Near Limit'
-            : overallSummary.overallStatus === 'safe'
-            ? 'On Track'
-            : 'No Data';
-        const statusColorClass =
-          overallSummary.overallStatus === 'critical'
-            ? 'text-red-300'
-            : overallSummary.overallStatus === 'warning'
-            ? 'text-amber-300'
-            : overallSummary.overallStatus === 'safe'
-            ? 'text-emerald-300'
-            : 'text-slate-300';
-        const conductedTotal = overallSummary.totalConducted;
-        const attendedRatio =
-          conductedTotal > 0 ? Math.min(100, (overallSummary.totalAttended / conductedTotal) * 100) : 0;
-
-        return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
-            {/* Focal Visual Anchor */}
-            <div className="bg-slate-950 text-white border border-slate-900 rounded-xl p-5 flex items-center justify-between gap-4 shadow-xs">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-slate-300">Overall Attendance</span>
-                  <span className="text-slate-600" aria-hidden="true">·</span>
-                  <span className={`text-xs font-semibold ${statusColorClass}`}>{statusText}</span>
-                </div>
-                <div className="mt-2 text-3xl font-bold font-mono tabular-nums tracking-tight">
-                  {formatPct(overallSummary.overallPercentage)}
-                </div>
-                <p className="mt-1.5 text-xs text-slate-400 font-mono tabular-nums">
-                  {overallSummary.totalAttended}/{overallSummary.totalConducted} conducted
-                  {overallSummary.projectedOverallPercentage !== null
-                    ? ` · Proj. ${overallSummary.projectedOverallPercentage.toFixed(1)}%`
-                    : ''}
-                </p>
-              </div>
-              <svg width="62" height="62" viewBox="0 0 62 62" className="shrink-0" aria-hidden="true">
-                <circle
-                  cx="31"
-                  cy="31"
-                  r={radius}
-                  fill="none"
-                  stroke="#1E293B"
-                  strokeWidth="5.5"
-                />
-                <circle
-                  cx="31"
-                  cy="31"
-                  r={radius}
-                  fill="none"
-                  stroke={ringColor}
-                  strokeWidth="5.5"
-                  strokeLinecap="round"
-                  strokeDasharray={circumference}
-                  strokeDashoffset={overallSummary.overallPercentage === null ? circumference : dashOffset}
-                  transform="rotate(-90 31 31)"
-                  style={{ transition: 'stroke-dashoffset 250ms cubic-bezier(0.16, 1, 0.3, 1)' }}
-                />
-              </svg>
+      {/* Layered Soft 3D Colorful Metric Tiles */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-5">
+        {/* Dominant visual anchor */}
+        <div className="lg:col-span-4 aw-tile-cobalt p-5 sm:p-6 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-accent">Overall attendance</div>
+            <div className="mt-1.5 text-3xl sm:text-[36px] font-bold font-mono tabular-nums tracking-tight text-ink leading-none">
+              {formatPct(overallSummary.overallPercentage)}
             </div>
-
-            <div className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div>
-                <span className="text-xs font-medium text-slate-500">Classes Attended / Missed</span>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-3xl font-bold font-mono tabular-nums text-slate-950">
-                    {overallSummary.totalAttended}
-                  </span>
-                  <span className="text-sm font-mono tabular-nums text-slate-400">
-                    / {overallSummary.totalMissed} missed
-                  </span>
-                </div>
-              </div>
-              <div className="mt-3 space-y-1.5">
-                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-blue-700 rounded-full transition-all"
-                    style={{ width: `${attendedRatio}%` }}
-                  />
-                </div>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {overallSummary.totalUpcoming} upcoming scheduled
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div>
-                <span className="text-xs font-medium text-slate-500">Subject Standing</span>
-                <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-950">
-                  {overallSummary.safeCount}/{forecasts.length}
-                </div>
-              </div>
-              <p className="mt-3 text-xs text-slate-600 font-mono tabular-nums">
-                <span className="text-emerald-700 font-semibold">{overallSummary.safeCount} safe</span>
-                {' · '}
-                <span className="text-amber-700 font-semibold">{overallSummary.warningCount} warn</span>
-                {' · '}
-                <span className="text-red-700 font-semibold">{overallSummary.criticalCount} risk</span>
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div>
-                <span className="text-xs font-medium text-slate-500">Planned Absences &amp; Holidays</span>
-                <div className="mt-2 text-3xl font-bold font-mono tabular-nums text-slate-950">
-                  {overallSummary.totalPlannedAbsences}
-                </div>
-              </div>
-              <p className="mt-3 text-xs text-slate-500 font-mono tabular-nums">
-                {upcomingHolidays.length} upcoming holiday{upcomingHolidays.length === 1 ? '' : 's'}
-              </p>
+            <div className={`mt-2.5 inline-flex items-center gap-1.5 text-xs font-bold ${statusColorClass}`}>
+              <span className="w-2 h-2 rounded-full bg-current" />
+              {statusText}
             </div>
           </div>
-        );
-      })()}
+          <svg
+            width="76"
+            height="76"
+            viewBox="0 0 68 68"
+            className="shrink-0 drop-shadow-sm"
+            aria-hidden="true"
+          >
+            <circle
+              cx="34"
+              cy="34"
+              r={radius}
+              fill="none"
+              className="stroke-surface"
+              strokeWidth="6.5"
+            />
+            <circle
+              cx="34"
+              cy="34"
+              r={radius}
+              fill="none"
+              className={ringStrokeClass}
+              strokeWidth="6.5"
+              strokeLinecap="round"
+              strokeDasharray={circumference}
+              strokeDashoffset={
+                overallSummary.overallPercentage === null
+                  ? circumference
+                  : dashOffset
+              }
+              transform="rotate(-90 34 34)"
+              style={{
+                transition: 'stroke-dashoffset 280ms cubic-bezier(0.16, 1, 0.3, 1)',
+              }}
+            />
+          </svg>
+        </div>
 
-      {/* Main 2-column Workspace Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 7 cols: Today's Schedule + Subject Breakdown */}
-        <div className="lg:col-span-7 space-y-6">
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="lg:col-span-3 aw-tile-emerald p-5 sm:p-6 flex flex-col justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-safe">Attended and missed</div>
+            <div className="mt-1.5 flex items-baseline gap-2 font-mono tabular-nums">
+              <span className="text-2xl sm:text-3xl font-bold text-ink leading-none">
+                {overallSummary.totalAttended}
+              </span>
+              <span className="text-xs text-muted font-medium">
+                of {overallSummary.totalConducted} ({overallSummary.totalMissed} missed)
+              </span>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <div className="h-2.5 aw-inset-track rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${attendedRatio}%`,
+                  background: 'linear-gradient(90deg, #10b981 0%, #2563eb 100%)',
+                }}
+              />
+            </div>
+            <div className="text-xs text-muted font-mono tabular-nums">
+              {overallSummary.totalUpcoming} upcoming scheduled
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-3 aw-tile-amber p-5 sm:p-6 flex flex-col justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-warn">Courses on track</div>
+            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-ink leading-none">
+              {overallSummary.safeCount} of {forecasts.length}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums font-bold">
+            <span className="px-2 py-0.5 rounded-full bg-safe-soft text-safe border border-safe/25">
+              {overallSummary.safeCount} safe
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-warn-soft text-warn border border-warn/25">
+              {overallSummary.warningCount} near
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-crit-soft text-crit border border-crit/25">
+              {overallSummary.criticalCount} below
+            </span>
+          </div>
+        </div>
+
+        <div className="lg:col-span-2 aw-tile-coral p-5 sm:p-6 flex flex-col justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-crit">Planned leave</div>
+            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-ink leading-none">
+              {overallSummary.totalPlannedAbsences}
+            </div>
+          </div>
+          <div className="text-xs text-muted font-mono tabular-nums font-medium">
+            {overallSummary.projectedOverallPercentage !== null
+              ? `Proj. ${overallSummary.projectedOverallPercentage.toFixed(1)}%`
+              : `${upcomingHolidays.length} breaks ahead`}
+          </div>
+        </div>
+      </section>
+
+      {/* Main Workspace: Open hairline-divided sections */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Left 8 cols: Today's Schedule + Course Ledger */}
+        <div className="lg:col-span-8 space-y-8">
+          <section className="space-y-3">
+            <div className="flex items-end justify-between gap-4 border-b border-rule pb-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Today&apos;s Classes</h2>
-                <p className="text-xs text-slate-500">
-                  Confirm attendance or mark cancelled sessions ({todayDate})
+                <h2 className="text-lg font-semibold text-ink font-display">
+                  Today&apos;s classes
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  Log attendance or cancel sessions scheduled for {todayDate}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('calendar')}
-                className="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap"
+                className="text-xs font-medium text-accent hover:underline underline-offset-4 whitespace-nowrap"
               >
-                Open Calendar
+                Open calendar
               </button>
             </div>
 
             {todaySessions.length === 0 ? (
-              <div className="p-6 text-center">
-                <Calendar className="w-6 h-6 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-medium text-slate-700">No classes scheduled today</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Enjoy your free day or add a personal productivity block in the Planner.
+              <div className="py-10 text-center border-b border-rule">
+                <Calendar className="w-5 h-5 text-muted mx-auto mb-2" />
+                <p className="text-sm font-medium text-ink">No classes scheduled today</p>
+                <p className="text-xs text-muted mt-1">
+                  Add a focus block in Productivity to put this open day to use.
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="aw-card-3d divide-y divide-rule overflow-hidden">
                 {todaySessions.map((sess) => (
                   <div
                     key={sess.key}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    className="px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 hover:bg-subtle/50 transition-colors"
                   >
                     <div className="flex items-start gap-3 min-w-0">
                       <span
-                        className="w-2.5 h-2.5 rounded-sm mt-1.5 shrink-0"
+                        className="w-3 h-3 rounded-md mt-1.5 shrink-0 shadow-xs"
                         style={{ backgroundColor: sess.subjectColor }}
                       />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 truncate">
+                        <div className="text-sm font-bold text-ink truncate">
                           {sess.subjectName}
                         </div>
-                        <div className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <Clock className="w-3 h-3" />
-                          <span>
+                        <div className="text-xs text-muted font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-accent" />
                             {sess.startTime}–{sess.endTime}
                           </span>
-                          {sess.room && <span>· {sess.room}</span>}
-                          <span>· {sess.sessionType}</span>
+                          {sess.room && <span>{sess.room}</span>}
+                          <span className="font-sans capitalize">{sess.sessionType}</span>
                           {sess.isPlannedAbsent && (
-                            <span className="text-amber-700 font-sans font-medium">
-                              · Planned absence
+                            <span className="px-1.5 py-0.5 rounded-full bg-warn-soft text-warn font-sans font-semibold text-[11px]">
+                              Planned absence
                             </span>
                           )}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={busyKey === sess.key}
                         onClick={() => handleMark(sess, 'attended')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold transition-all duration-150 ${
                           sess.status === 'attended'
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700'
+                            ? 'aw-btn-3d-safe'
+                            : 'aw-btn-3d-secondary hover:text-safe'
                         }`}
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -369,10 +395,10 @@ export function DashboardView({
                         type="button"
                         disabled={busyKey === sess.key}
                         onClick={() => handleMark(sess, 'missed')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold transition-all duration-150 ${
                           sess.status === 'missed'
-                            ? 'bg-red-600 text-white border-red-600'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-red-50 hover:text-red-700'
+                            ? 'aw-btn-3d-crit'
+                            : 'aw-btn-3d-secondary hover:text-crit'
                         }`}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -383,10 +409,10 @@ export function DashboardView({
                         disabled={busyKey === sess.key}
                         onClick={() => handleMark(sess, 'cancelled')}
                         title="Mark cancelled"
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors duration-150 ${
                           sess.status === 'cancelled'
-                            ? 'bg-slate-700 text-white border-slate-700'
-                            : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
+                            ? 'bg-muted text-surface border-muted'
+                            : 'bg-surface text-muted border-rule hover:bg-subtle hover:text-ink'
                         }`}
                       >
                         <Slash className="w-3 h-3" />
@@ -397,214 +423,239 @@ export function DashboardView({
                 ))}
               </div>
             )}
-          </div>
+          </section>
 
-          {/* Subject-wise Attendance Table */}
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <section className="space-y-3">
+            <div className="flex items-end justify-between gap-4 border-b border-rule pb-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Subject-Wise Attendance</h2>
-                <p className="text-xs text-slate-500">
-                  Live standing, remaining safe absences, and recovery targets
+                <h2 className="text-lg font-semibold text-ink font-display">
+                  Course ledger
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  Running attendance, remaining safe skips, and recovery counts
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('attendance')}
-                className="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap"
+                className="text-xs font-medium text-accent hover:underline underline-offset-4 whitespace-nowrap"
               >
-                Manage Subjects
+                Manage courses
               </button>
             </div>
 
             {forecasts.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No subjects configured yet. Add subjects in the Attendance tab.
+              <div className="py-10 text-center text-xs text-muted border-b border-rule">
+                No courses added yet. Open Attendance to add subjects and timetable slots.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
-                      <th className="py-2.5 px-4 font-medium">Subject</th>
-                      <th className="py-2.5 px-3 font-medium text-right">Att / Cond</th>
-                      <th className="py-2.5 px-3 font-medium text-right">Current %</th>
-                      <th className="py-2.5 px-3 font-medium text-right">Safe Margin</th>
-                      <th className="py-2.5 px-4 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {forecasts.map((f) => (
-                      <tr key={f.subject.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-2 h-2 rounded-xs shrink-0"
-                              style={{ backgroundColor: f.subject.color }}
-                            />
-                            <div>
-                              <div className="font-semibold text-slate-900">{f.subject.name}</div>
-                              <div className="text-[11px] text-slate-500">
-                                {f.subject.code || 'Course'} · Min {f.requiredPercentage}%
+              <div className="aw-card-3d overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-rule bg-subtle/80 text-muted">
+                        <th className="py-3 px-4 font-semibold">Course</th>
+                        <th className="py-3 px-3 font-semibold text-right">Attended</th>
+                        <th className="py-3 px-3 font-semibold text-right">Current</th>
+                        <th className="py-3 px-3 font-semibold text-right">Margin</th>
+                        <th className="py-3 px-4 font-semibold">Standing</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-rule">
+                      {forecasts.map((f) => (
+                        <tr
+                          key={f.subject.id}
+                          className="hover:bg-subtle/40 transition-colors duration-150"
+                        >
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className="w-2 h-2 rounded-xs shrink-0"
+                                style={{ backgroundColor: f.subject.color }}
+                              />
+                              <div>
+                                <div className="font-semibold text-ink">
+                                  {f.subject.name}
+                                </div>
+                                <div className="text-[11px] text-muted">
+                                  {f.subject.code || 'Course'}, min {f.requiredPercentage}%
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {f.attended}/{f.conducted}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          <div className="font-mono tabular-nums font-semibold text-slate-900">
-                            {formatPct(f.currentPercentage)}
-                          </div>
-                          <div className="mt-1 ml-auto w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${
-                                f.status === 'critical'
-                                  ? 'bg-red-500'
-                                  : f.status === 'warning'
-                                  ? 'bg-amber-500'
-                                  : f.status === 'safe'
-                                  ? 'bg-emerald-500'
-                                  : 'bg-slate-300'
-                              }`}
-                              style={{
-                                width: `${Math.min(100, Math.max(0, f.currentPercentage ?? 0))}%`,
-                              }}
-                            />
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {f.status === 'critical' ? (
-                            <span className="text-red-700">
-                              {f.classesNeededToRecover !== null
-                                ? `Need +${f.classesNeededToRecover}`
-                                : 'Recovery N/A'}
-                            </span>
-                          ) : f.status === 'no_data' ? (
-                            '—'
-                          ) : (
-                            <span>{f.maxAdditionalMissableSemester} sem / {f.safeConsecutiveSkipsNow} now</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4">
-                          <RiskLabel status={f.status} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-muted">
+                            {f.attended}/{f.conducted}
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            <div className="font-mono tabular-nums font-semibold text-ink">
+                              {formatPct(f.currentPercentage)}
+                            </div>
+                            <div className="mt-1 ml-auto w-16 h-1 bg-subtle rounded-xs overflow-hidden">
+                              <div
+                                className={`h-full ${
+                                  f.status === 'critical'
+                                    ? 'bg-crit'
+                                    : f.status === 'warning'
+                                    ? 'bg-warn'
+                                    : f.status === 'safe'
+                                    ? 'bg-safe'
+                                    : 'bg-rule'
+                                }`}
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    Math.max(0, f.currentPercentage ?? 0)
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-ink">
+                            {f.status === 'critical' ? (
+                              <span className="text-crit">
+                                {f.classesNeededToRecover !== null
+                                  ? `Need +${f.classesNeededToRecover}`
+                                  : 'Unrecoverable'}
+                              </span>
+                            ) : f.status === 'no_data' ? (
+                              <span className="text-muted">—</span>
+                            ) : (
+                              <span>
+                                {f.maxAdditionalMissableSemester} sem / {f.safeConsecutiveSkipsNow} now
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <RiskLabel status={f.status} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
-          </div>
+          </section>
         </div>
 
-        {/* Right 5 cols: Alerts, Upcoming Holidays, Productivity */}
-        <div className="lg:col-span-5 space-y-6">
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">Smart Alerts &amp; Risks</h2>
-              <span className="text-xs font-mono tabular-nums text-slate-500">
+        {/* Right 4 cols: Soft 3D Accent Rail */}
+        <aside className="lg:col-span-4 space-y-5">
+          <section className="aw-card-3d p-5 space-y-3">
+            <div className="flex items-end justify-between border-b border-rule pb-2.5">
+              <h2 className="text-base font-bold text-ink font-display">Alerts</h2>
+              <span className="text-[11px] font-mono tabular-nums font-semibold px-2 py-0.5 rounded-full bg-crit-soft text-crit">
                 {notifications.length} active
               </span>
             </div>
 
             {notifications.length === 0 ? (
-              <div className="p-5 text-xs text-slate-500">
-                All subjects are currently within safe institutional attendance limits and no urgent conflicts are active.
-              </div>
+              <p className="text-xs text-muted leading-relaxed">
+                Every course sits above its required threshold with no active conflicts.
+              </p>
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+              <div className="divide-y divide-rule max-h-[300px] overflow-y-auto">
                 {notifications.slice(0, 8).map((n) => (
-                  <div key={n.id} className="px-5 py-3.5 space-y-1">
+                  <div key={n.id} className="py-3 first:pt-1 space-y-1">
                     <div className="flex items-center gap-2">
                       <AlertTriangle
                         className={`w-3.5 h-3.5 shrink-0 ${
                           n.severity === 'critical'
-                            ? 'text-red-600'
+                            ? 'text-crit'
                             : n.severity === 'warning'
-                            ? 'text-amber-600'
-                            : 'text-blue-600'
+                            ? 'text-warn'
+                            : 'text-accent'
                         }`}
                       />
-                      <span className="text-xs font-semibold text-slate-900">{n.title}</span>
+                      <span className="text-xs font-bold text-ink">{n.title}</span>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">{n.message}</p>
+                    <p className="text-xs text-muted leading-relaxed">{n.message}</p>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </section>
 
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">Upcoming Holidays &amp; Exams</h2>
+          <section className="aw-tile-amber p-5 space-y-3">
+            <div className="flex items-end justify-between border-b border-warn/20 pb-2.5">
+              <h2 className="text-base font-bold text-ink font-display">
+                Upcoming breaks
+              </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('calendar')}
-                className="text-xs font-medium text-blue-600 hover:underline"
+                className="text-xs font-semibold text-warn hover:underline underline-offset-4"
               >
                 Edit
               </button>
             </div>
             {upcomingHolidays.length === 0 ? (
-              <div className="p-5 text-xs text-slate-500">
-                No upcoming academic events or holidays added.
-              </div>
+              <p className="text-xs text-muted">No upcoming holidays or exams listed.</p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-warn/15">
                 {upcomingHolidays.slice(0, 4).map((ev) => (
-                  <div key={ev.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                  <div
+                    key={ev.id}
+                    className="py-2.5 first:pt-1 flex items-baseline justify-between gap-3"
+                  >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 truncate">{ev.title}</div>
-                      <div className="text-[11px] text-slate-500 capitalize">
-                        {ev.eventType.replace(/_/g, ' ')} ·{' '}
-                        {ev.affectsAttendance ? 'Excluded from classes' : 'Classes active'}
+                      <div className="text-xs font-bold text-ink truncate">
+                        {ev.title}
+                      </div>
+                      <div className="text-[11px] text-muted capitalize mt-0.5">
+                        {ev.eventType.replace(/_/g, ' ')},{' '}
+                        {ev.affectsAttendance ? 'classes excluded' : 'classes active'}
                       </div>
                     </div>
-                    <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+                    <span className="text-xs font-mono tabular-nums text-warn font-semibold shrink-0">
                       {ev.startDate}
                     </span>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </section>
 
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">Productivity Schedule</h2>
+          <section className="aw-tile-violet p-5 space-y-3">
+            <div className="flex items-end justify-between border-b border-stamp/20 pb-2.5">
+              <h2 className="text-base font-bold text-ink font-display">
+                Focus blocks
+              </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('productivity')}
-                className="text-xs font-medium text-blue-600 hover:underline"
+                className="text-xs font-semibold text-stamp hover:underline underline-offset-4"
               >
-                Open Planner
+                Open planner
               </button>
             </div>
             {upcomingProductivity.length === 0 ? (
-              <div className="p-5 text-xs text-slate-500">
-                No upcoming coding, project, or hackathon sessions scheduled yet.
-              </div>
+              <p className="text-xs text-muted">
+                No project or study sessions scheduled yet.
+              </p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-stamp/15">
                 {upcomingProductivity.slice(0, 4).map((p) => (
-                  <div key={p.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                  <div
+                    key={p.id}
+                    className="py-2.5 first:pt-1 flex items-baseline justify-between gap-3"
+                  >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 truncate">{p.title}</div>
-                      <div className="text-[11px] text-slate-500 capitalize">
-                        {p.category} · {p.startTime}–{p.endTime}
+                      <div className="text-xs font-bold text-ink truncate">
+                        {p.title}
+                      </div>
+                      <div className="text-[11px] text-muted capitalize mt-0.5">
+                        {p.category}, {p.startTime}–{p.endTime}
                       </div>
                     </div>
-                    <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+                    <span className="text-xs font-mono tabular-nums text-stamp font-semibold shrink-0">
                       {p.date}
                     </span>
                   </div>
                 ))}
               </div>
             )}
-          </div>
-        </div>
+          </section>
+        </aside>
       </div>
     </div>
   );

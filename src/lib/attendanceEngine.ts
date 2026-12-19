@@ -1078,3 +1078,229 @@ export function generateNotifications(
 
   return alerts;
 }
+
+export interface MultiWeekEntry {
+  weekIndex: number;
+  startDate: string;
+  endDate: string;
+  scheduledSessions: Array<{
+    date: string;
+    subjectId: number;
+    subjectName: string;
+    slotId: number | null;
+  }>;
+  holidayCount: number;
+  plannedSkips: number;
+  isFullLeaveWeek: boolean;
+  baselineAttended: number;
+  baselineConducted: number;
+  baselinePct: number | null;
+  simulatedAttended: number;
+  simulatedConducted: number;
+  simulatedPct: number | null;
+}
+
+export interface MultiWeekSubjectSummary {
+  subjectId: number;
+  subjectName: string;
+  subjectColor: string;
+  requiredPercentage: number;
+  currentAttended: number;
+  currentConducted: number;
+  scheduledInHorizon: number;
+  estimatedSkips: number;
+  baselineEndPct: number | null;
+  simulatedEndPct: number | null;
+  status: RiskStatus;
+}
+
+export interface MultiWeekSimulationResult {
+  weeks: MultiWeekEntry[];
+  subjects: MultiWeekSubjectSummary[];
+  finalBaselinePct: number | null;
+  finalSimulatedPct: number | null;
+  totalScheduledClasses: number;
+  totalPlannedSkips: number;
+  overallStatus: RiskStatus;
+  leaveDatesForBatch: Array<{ date: string; reason: string }>;
+}
+
+/**
+ * Pure deterministic multi-week attendance simulator using the user's real timetable,
+ * academic holidays, existing records, and per-week skip sliders/leave toggles.
+ */
+export function simulateMultiWeekPlan(
+  input: EngineInput,
+  weekCount: number,
+  skipsByWeek: Record<number, number>,
+  leaveWeeks: Record<number, boolean>,
+  requiredThreshold: number
+): MultiWeekSimulationResult {
+  const safeWeeks = Math.max(1, Math.min(20, Math.round(weekCount)));
+  const startBase = input.referenceDate;
+
+  let totalCurrentAttended = 0;
+  let totalCurrentConducted = 0;
+  const subjectStats = new Map<
+    number,
+    {
+      id: number;
+      name: string;
+      color: string;
+      required: number;
+      attended: number;
+      conducted: number;
+      scheduled: number;
+      skips: number;
+    }
+  >();
+
+  const currentForecasts = computeSubjectForecasts(input);
+  for (const f of currentForecasts) {
+    totalCurrentAttended += f.attended;
+    totalCurrentConducted += f.conducted;
+    subjectStats.set(f.subject.id, {
+      id: f.subject.id,
+      name: f.subject.name,
+      color: f.subject.color,
+      required: f.requiredPercentage,
+      attended: f.attended,
+      conducted: f.conducted,
+      scheduled: 0,
+      skips: 0,
+    });
+  }
+
+  let runningBaseAttended = totalCurrentAttended;
+  let runningBaseConducted = totalCurrentConducted;
+  let runningSimAttended = totalCurrentAttended;
+  let runningSimConducted = totalCurrentConducted;
+
+  const weeks: MultiWeekEntry[] = [];
+  const leaveDatesForBatch: Array<{ date: string; reason: string }> = [];
+  let totalScheduledClasses = 0;
+  let totalPlannedSkips = 0;
+
+  for (let w = 0; w < safeWeeks; w++) {
+    const startDate = addDays(startBase, w * 7);
+    const endDate = addDays(startDate, 6);
+    const dates = eachDateInRange(startDate, endDate);
+    const scheduledSessions: MultiWeekEntry['scheduledSessions'] = [];
+    let holidayCount = 0;
+
+    for (const d of dates) {
+      const ctx = resolveDayScheduleContext(
+        d,
+        input.workingDays,
+        input.academicEvents,
+        '',
+        ''
+      );
+      if (ctx.isHolidayOrExcluded) {
+        holidayCount++;
+        continue;
+      }
+      if (!ctx.isWorkingDay || ctx.effectiveDayOfWeek === null) continue;
+      const slots = input.timetableSlots.filter(
+        (s) => s.dayOfWeek === ctx.effectiveDayOfWeek
+      );
+      for (const s of slots) {
+        const subj = subjectStats.get(s.subjectId);
+        if (!subj) continue;
+        scheduledSessions.push({
+          date: d,
+          subjectId: s.subjectId,
+          subjectName: subj.name,
+          slotId: s.id,
+        });
+      }
+    }
+
+    const weekClassCount = scheduledSessions.length;
+    totalScheduledClasses += weekClassCount;
+
+    const isFullLeaveWeek = Boolean(leaveWeeks[w]);
+    const requestedSkips = isFullLeaveWeek
+      ? weekClassCount
+      : Math.max(0, Math.min(weekClassCount, skipsByWeek[w] ?? 0));
+    totalPlannedSkips += requestedSkips;
+
+    if (isFullLeaveWeek) {
+      const uniqueDates = Array.from(new Set(scheduledSessions.map((s) => s.date)));
+      for (const dt of uniqueDates) {
+        leaveDatesForBatch.push({
+          date: dt,
+          reason: `Week ${w + 1} planned leave (multi-week simulator)`,
+        });
+      }
+    }
+
+    // Distribute skips proportionally across sessions in the week
+    for (let i = 0; i < scheduledSessions.length; i++) {
+      const st = subjectStats.get(scheduledSessions[i].subjectId);
+      if (!st) continue;
+      st.scheduled += 1;
+      if (i < requestedSkips) {
+        st.skips += 1;
+      }
+    }
+
+    runningBaseConducted += weekClassCount;
+    runningBaseAttended += weekClassCount;
+
+    runningSimConducted += weekClassCount;
+    runningSimAttended += Math.max(0, weekClassCount - requestedSkips);
+
+    weeks.push({
+      weekIndex: w,
+      startDate,
+      endDate,
+      scheduledSessions,
+      holidayCount,
+      plannedSkips: requestedSkips,
+      isFullLeaveWeek,
+      baselineAttended: runningBaseAttended,
+      baselineConducted: runningBaseConducted,
+      baselinePct: calculatePercentage(runningBaseAttended, runningBaseConducted),
+      simulatedAttended: runningSimAttended,
+      simulatedConducted: runningSimConducted,
+      simulatedPct: calculatePercentage(runningSimAttended, runningSimConducted),
+    });
+  }
+
+  const subjects: MultiWeekSubjectSummary[] = Array.from(subjectStats.values()).map((st) => {
+    const basePct = calculatePercentage(st.attended + st.scheduled, st.conducted + st.scheduled);
+    const simPct = calculatePercentage(
+      st.attended + Math.max(0, st.scheduled - st.skips),
+      st.conducted + st.scheduled
+    );
+    return {
+      subjectId: st.id,
+      subjectName: st.name,
+      subjectColor: st.color,
+      requiredPercentage: st.required,
+      currentAttended: st.attended,
+      currentConducted: st.conducted,
+      scheduledInHorizon: st.scheduled,
+      estimatedSkips: st.skips,
+      baselineEndPct: basePct,
+      simulatedEndPct: simPct,
+      status: classifyRiskStatus(simPct, st.required),
+    };
+  });
+
+  const finalBaselinePct = calculatePercentage(runningBaseAttended, runningBaseConducted);
+  const finalSimulatedPct = calculatePercentage(runningSimAttended, runningSimConducted);
+
+  return {
+    weeks,
+    subjects,
+    finalBaselinePct,
+    finalSimulatedPct,
+    totalScheduledClasses,
+    totalPlannedSkips,
+    overallStatus: classifyRiskStatus(finalSimulatedPct, requiredThreshold),
+    leaveDatesForBatch,
+  };
+}
+
