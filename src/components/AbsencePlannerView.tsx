@@ -190,6 +190,16 @@ export function AbsencePlannerView({
           body: JSON.stringify({
             text: trimmed,
             referenceDate: engineInput.referenceDate,
+            workspaceContext: {
+              semesterStartDate: engineInput.semesterStartDate,
+              semesterEndDate: engineInput.semesterEndDate,
+              workingDays: engineInput.workingDays,
+              subjects: engineInput.subjects.map((s) => ({
+                id: s.id,
+                name: s.name,
+                code: s.code,
+              })),
+            },
           }),
         }
       );

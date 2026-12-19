@@ -18,6 +18,14 @@ import {
   findProductivityDays,
   type EngineInput,
 } from '../lib/attendanceEngine.ts';
+import type {
+  AcademicEvent,
+  AttendanceRecord,
+  PlannedAbsence,
+  ProductivityEvent,
+  Subject,
+  TimetableSlot,
+} from '../types/attendwise.ts';
 
 export const apiRouter = Router();
 
@@ -1113,7 +1121,8 @@ apiRouter.post('/parse-absence-plan', aiParseRateLimiter, async (req: AuthReques
       return res.status(400).json({ error: 'Typed absence description must be 1500 characters or fewer.' });
     }
 
-    const workspace = await repo.getUserWorkspace(req.dbUser!.id);
+    const snapshotCtx = isPlainObject(b.workspaceContext) ? b.workspaceContext : null;
+    const workspace = snapshotCtx ? null : await repo.getUserWorkspace(req.dbUser!.id);
     const referenceDate = isISODate(b.referenceDate)
       ? b.referenceDate
       : new Date().toISOString().slice(0, 10);
@@ -1121,14 +1130,28 @@ apiRouter.post('/parse-absence-plan', aiParseRateLimiter, async (req: AuthReques
     const parsed = await parseAbsencePlanText({
       promptText,
       referenceDate,
-      semesterStartDate: workspace.profile?.semesterStartDate || '',
-      semesterEndDate: workspace.profile?.semesterEndDate || '',
-      workingDays: workspace.profile?.workingDays || [1, 2, 3, 4, 5],
-      subjects: workspace.subjects.map((s) => ({
-        id: s.id,
-        name: s.name,
-        code: s.code,
-      })),
+      semesterStartDate:
+        typeof snapshotCtx?.semesterStartDate === 'string'
+          ? snapshotCtx.semesterStartDate
+          : workspace?.profile?.semesterStartDate || '',
+      semesterEndDate:
+        typeof snapshotCtx?.semesterEndDate === 'string'
+          ? snapshotCtx.semesterEndDate
+          : workspace?.profile?.semesterEndDate || '',
+      workingDays: Array.isArray(snapshotCtx?.workingDays)
+        ? snapshotCtx.workingDays.map(Number)
+        : workspace?.profile?.workingDays || [1, 2, 3, 4, 5],
+      subjects: Array.isArray(snapshotCtx?.subjects)
+        ? snapshotCtx.subjects.map((s: Record<string, unknown>) => ({
+            id: Number(s.id),
+            name: String(s.name || ''),
+            code: String(s.code || ''),
+          }))
+        : (workspace?.subjects || []).map((s) => ({
+            id: s.id,
+            name: s.name,
+            code: s.code,
+          })),
     });
 
     res.json(parsed);
@@ -1168,7 +1191,38 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
           .map((h) => ({ role: h.role, text: h.text.slice(0, 1200) }))
       : [];
 
-    const workspace = await repo.getUserWorkspace(req.dbUser!.id);
+    const snapshot = isPlainObject(b.workspaceSnapshot) ? b.workspaceSnapshot : null;
+    const workspace = snapshot
+      ? {
+          subjects: Array.isArray(snapshot.subjects) ? (snapshot.subjects as Subject[]) : [],
+          timetableSlots: Array.isArray(snapshot.timetableSlots)
+            ? (snapshot.timetableSlots as TimetableSlot[])
+            : [],
+          academicEvents: Array.isArray(snapshot.academicEvents)
+            ? (snapshot.academicEvents as AcademicEvent[])
+            : [],
+          attendanceRecords: Array.isArray(snapshot.attendanceRecords)
+            ? (snapshot.attendanceRecords as AttendanceRecord[])
+            : [],
+          plannedAbsences: Array.isArray(snapshot.plannedAbsences)
+            ? (snapshot.plannedAbsences as PlannedAbsence[])
+            : [],
+          productivityEvents: Array.isArray(snapshot.productivityEvents)
+            ? (snapshot.productivityEvents as ProductivityEvent[])
+            : [],
+          profile: isPlainObject(snapshot.profile)
+            ? {
+                workingDays: Array.isArray(snapshot.profile.workingDays)
+                  ? snapshot.profile.workingDays.map(Number)
+                  : [1, 2, 3, 4, 5],
+                defaultMinAttendance: Number(snapshot.profile.defaultMinAttendance) || 75,
+                semesterStartDate: String(snapshot.profile.semesterStartDate || ''),
+                semesterEndDate: String(snapshot.profile.semesterEndDate || ''),
+              }
+            : null,
+        }
+      : await repo.getUserWorkspace(req.dbUser!.id);
+
     const engineInput: EngineInput = {
       subjects: workspace.subjects,
       timetableSlots: workspace.timetableSlots,
@@ -1216,6 +1270,37 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
 
     const executedActions: Array<{ type: string; summary: string; data?: unknown }> = [];
     const blockedActions: Array<{ type: string; reason: string }> = [];
+    const clientMutations: Array<
+      | {
+          type: 'create_productivity_block';
+          syncToGoogleCalendar?: boolean;
+          payload: {
+            title: string;
+            category: string;
+            date: string;
+            startTime: string;
+            endTime: string;
+            completed: boolean;
+            priority: string;
+            notes: string;
+          };
+        }
+      | {
+          type: 'create_planned_absence';
+          payload: {
+            date: string;
+            subjectId: number | null;
+            slotId: null;
+            reason: string;
+            status: 'active';
+          };
+        }
+      | {
+          type: 'update_subject_credits';
+          subjectId: number;
+          credits: number;
+        }
+    > = [];
     const pendingCalendarSyncs: Array<{
       title: string;
       date: string;
@@ -1227,7 +1312,7 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
 
     for (const act of agentOutput.actions) {
       if (act.type === 'create_productivity_block' && act.title && act.date) {
-        const created = await repo.createProductivityEvent(req.dbUser!.id, {
+        const blockPayload = {
           title: act.title,
           category: act.category || 'coding',
           date: act.date,
@@ -1236,21 +1321,34 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
           completed: false,
           priority: act.priority || 'medium',
           notes: act.notes || 'Planned by AttendWise AI Assistant',
-        });
-        executedActions.push({
-          type: 'create_productivity_block',
-          summary: `Added "${created.title}" on ${created.date} (${created.startTime}–${created.endTime})`,
-          data: created,
-        });
-        if (act.syncToGoogleCalendar) {
-          pendingCalendarSyncs.push({
-            title: created.title,
-            date: created.date,
-            startTime: created.startTime,
-            endTime: created.endTime,
-            notes: created.notes,
-            productivityId: created.id,
+        };
+        if (snapshot) {
+          clientMutations.push({
+            type: 'create_productivity_block',
+            syncToGoogleCalendar: Boolean(act.syncToGoogleCalendar),
+            payload: blockPayload,
           });
+          executedActions.push({
+            type: 'create_productivity_block',
+            summary: `Added "${blockPayload.title}" on ${blockPayload.date} (${blockPayload.startTime}–${blockPayload.endTime})`,
+          });
+        } else {
+          const created = await repo.createProductivityEvent(req.dbUser!.id, blockPayload);
+          executedActions.push({
+            type: 'create_productivity_block',
+            summary: `Added "${created.title}" on ${created.date} (${created.startTime}–${created.endTime})`,
+            data: created,
+          });
+          if (act.syncToGoogleCalendar) {
+            pendingCalendarSyncs.push({
+              title: created.title,
+              date: created.date,
+              startTime: created.startTime,
+              endTime: created.endTime,
+              notes: created.notes,
+              productivityId: created.id,
+            });
+          }
         }
       } else if (act.type === 'create_planned_absence' && act.date) {
         const dayInfo = dayLookup.get(act.date);
@@ -1264,30 +1362,55 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
           });
           continue;
         }
-        const createdAbsence = await repo.createPlannedAbsence(req.dbUser!.id, {
+        const absencePayload = {
           date: act.date,
           subjectId: act.subjectId ?? null,
           slotId: null,
           reason: act.reason || 'Productivity sprint',
-          status: 'active',
-        });
-        if (createdAbsence) {
+          status: 'active' as const,
+        };
+        if (snapshot) {
+          clientMutations.push({
+            type: 'create_planned_absence',
+            payload: absencePayload,
+          });
           executedActions.push({
             type: 'create_planned_absence',
             summary: `Marked attendance-safe planned leave on ${act.date}`,
-            data: createdAbsence,
           });
+        } else {
+          const createdAbsence = await repo.createPlannedAbsence(req.dbUser!.id, absencePayload);
+          if (createdAbsence) {
+            executedActions.push({
+              type: 'create_planned_absence',
+              summary: `Marked attendance-safe planned leave on ${act.date}`,
+              data: createdAbsence,
+            });
+          }
         }
       } else if (act.type === 'update_subject_credits' && act.subjectId && act.credits) {
-        const updatedSubj = await repo.updateSubject(req.dbUser!.id, act.subjectId, {
-          credits: act.credits,
-        });
-        if (updatedSubj) {
+        if (snapshot) {
+          const targetSubj = workspace.subjects.find((s) => s.id === act.subjectId);
+          clientMutations.push({
+            type: 'update_subject_credits',
+            subjectId: act.subjectId,
+            credits: act.credits,
+          });
           executedActions.push({
             type: 'update_subject_credits',
-            summary: `Updated ${updatedSubj.name} to ${act.credits} credit${act.credits === 1 ? '' : 's'}`,
-            data: updatedSubj,
+            summary: `Updated ${targetSubj?.name || 'subject'} to ${act.credits} credit${act.credits === 1 ? '' : 's'}`,
           });
+        } else {
+          const updatedSubj = await repo.updateSubject(req.dbUser!.id, act.subjectId, {
+            credits: act.credits,
+          });
+          if (updatedSubj) {
+            executedActions.push({
+              type: 'update_subject_credits',
+              summary: `Updated ${updatedSubj.name} to ${act.credits} credit${act.credits === 1 ? '' : 's'}`,
+              data: updatedSubj,
+            });
+          }
         }
       }
     }
@@ -1297,6 +1420,7 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
       executedActions,
       blockedActions,
       pendingCalendarSyncs,
+      clientMutations,
     });
   } catch (error: unknown) {
     if (error instanceof GeminiServiceError) {

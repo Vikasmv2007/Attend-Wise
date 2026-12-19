@@ -1,0 +1,654 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security & Validation Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'name',
+          'collegeName',
+          'department',
+          'semester',
+          'section',
+          'defaultMinAttendance',
+          'workingDays',
+          'semesterStartDate',
+          'semesterEndDate',
+          'onboardingCompleted',
+          'notificationPrefs',
+          'locationSettings',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'name',
+          'collegeName',
+          'department',
+          'semester',
+          'section',
+          'defaultMinAttendance',
+          'workingDays',
+          'semesterStartDate',
+          'semesterEndDate',
+          'onboardingCompleted',
+          'notificationPrefs',
+          'locationSettings',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() <= 254
+        && data.name is string
+        && data.name.size() <= 120
+        && data.collegeName is string
+        && data.collegeName.size() <= 180
+        && data.department is string
+        && data.department.size() <= 120
+        && data.semester is string
+        && data.semester.size() <= 60
+        && data.section is string
+        && data.section.size() <= 40
+        && data.defaultMinAttendance is number
+        && data.defaultMinAttendance >= 1
+        && data.defaultMinAttendance <= 100
+        && data.workingDays is list
+        && data.workingDays.size() <= 7
+        && (data.workingDays.size() == 0 || data.workingDays[0] is int)
+        && data.semesterStartDate is string
+        && data.semesterStartDate.size() <= 10
+        && data.semesterEndDate is string
+        && data.semesterEndDate.size() <= 10
+        && data.onboardingCompleted is bool
+        && data.notificationPrefs is map
+        && data.locationSettings is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'name',
+          'code',
+          'instructor',
+          'color',
+          'credits',
+          'minAttendance',
+          'conductedOffset',
+          'attendedOffset',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'name',
+          'code',
+          'instructor',
+          'color',
+          'credits',
+          'minAttendance',
+          'conductedOffset',
+          'attendedOffset',
+          'createdAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.code is string
+        && data.code.size() <= 32
+        && data.instructor is string
+        && data.instructor.size() <= 120
+        && data.color is string
+        && data.color.size() <= 24
+        && data.credits is int
+        && data.credits >= 1
+        && data.credits <= 10
+        && (data.minAttendance == null || (data.minAttendance is number && data.minAttendance >= 0 && data.minAttendance <= 100))
+        && data.conductedOffset is int
+        && data.conductedOffset >= 0
+        && data.attendedOffset is int
+        && data.attendedOffset >= 0
+        && data.attendedOffset <= data.conductedOffset
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTimetableSlot(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'subjectId',
+          'dayOfWeek',
+          'startTime',
+          'endTime',
+          'room',
+          'sessionType',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'subjectId',
+          'dayOfWeek',
+          'startTime',
+          'endTime',
+          'room',
+          'sessionType',
+          'createdAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.subjectId is int
+        && data.subjectId > 0
+        && data.dayOfWeek is int
+        && data.dayOfWeek >= 0
+        && data.dayOfWeek <= 6
+        && data.startTime is string
+        && data.startTime.size() == 5
+        && data.endTime is string
+        && data.endTime.size() == 5
+        && data.room is string
+        && data.room.size() <= 60
+        && data.sessionType is string
+        && data.sessionType in ['lecture', 'lab', 'tutorial']
+        && data.sessionType.size() <= 24
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAcademicEvent(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'title',
+          'eventType',
+          'startDate',
+          'endDate',
+          'affectsAttendance',
+          'substituteDayOfWeek',
+          'description',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'title',
+          'eventType',
+          'startDate',
+          'endDate',
+          'affectsAttendance',
+          'substituteDayOfWeek',
+          'description',
+          'createdAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.eventType is string
+        && data.eventType.size() >= 1
+        && data.eventType.size() <= 40
+        && data.startDate is string
+        && data.startDate.size() == 10
+        && data.endDate is string
+        && data.endDate.size() == 10
+        && data.affectsAttendance is bool
+        && (data.substituteDayOfWeek == null || (data.substituteDayOfWeek is int && data.substituteDayOfWeek >= 0 && data.substituteDayOfWeek <= 6))
+        && data.description is string
+        && data.description.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'subjectId',
+          'slotId',
+          'date',
+          'startTime',
+          'endTime',
+          'status',
+          'verificationMethod',
+          'notes',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'subjectId',
+          'slotId',
+          'date',
+          'startTime',
+          'endTime',
+          'status',
+          'verificationMethod',
+          'notes',
+          'updatedAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.subjectId is int
+        && data.subjectId > 0
+        && (data.slotId == null || (data.slotId is int && data.slotId > 0))
+        && data.date is string
+        && data.date.size() == 10
+        && data.startTime is string
+        && data.startTime.size() == 5
+        && data.endTime is string
+        && data.endTime.size() == 5
+        && data.status is string
+        && data.status in ['attended', 'missed', 'cancelled', 'upcoming']
+        && data.status.size() <= 24
+        && data.verificationMethod is string
+        && data.verificationMethod in ['manual', 'location_assisted', 'qr_ready']
+        && data.verificationMethod.size() <= 32
+        && data.notes is string
+        && data.notes.size() <= 300
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlannedAbsence(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'date',
+          'subjectId',
+          'slotId',
+          'reason',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'date',
+          'subjectId',
+          'slotId',
+          'reason',
+          'status',
+          'createdAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.date is string
+        && data.date.size() == 10
+        && (data.subjectId == null || (data.subjectId is int && data.subjectId > 0))
+        && (data.slotId == null || (data.slotId is int && data.slotId > 0))
+        && data.reason is string
+        && data.reason.size() <= 240
+        && data.status is string
+        && data.status in ['active', 'cancelled']
+        && data.status.size() <= 24
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProductivityEvent(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'title',
+          'category',
+          'date',
+          'startTime',
+          'endTime',
+          'completed',
+          'priority',
+          'notes',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'title',
+          'category',
+          'date',
+          'startTime',
+          'endTime',
+          'completed',
+          'priority',
+          'notes',
+          'createdAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 40
+        && data.date is string
+        && data.date.size() == 10
+        && data.startTime is string
+        && data.startTime.size() == 5
+        && data.endTime is string
+        && data.endTime.size() == 5
+        && data.completed is bool
+        && data.priority is string
+        && data.priority in ['low', 'medium', 'high']
+        && data.priority.size() <= 16
+        && data.notes is string
+        && data.notes.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSemesterArchive(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'semesterName',
+          'collegeName',
+          'startDate',
+          'endDate',
+          'overallPercentage',
+          'snapshot',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'semesterName',
+          'collegeName',
+          'startDate',
+          'endDate',
+          'overallPercentage',
+          'snapshot',
+          'createdAt'
+        ])
+        && data.id is int
+        && data.id > 0
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.semesterName is string
+        && data.semesterName.size() >= 1
+        && data.semesterName.size() <= 80
+        && data.collegeName is string
+        && data.collegeName.size() <= 180
+        && data.startDate is string
+        && data.startDate.size() <= 10
+        && data.endDate is string
+        && data.endDate.size() <= 10
+        && data.overallPercentage is number
+        && data.overallPercentage >= 0
+        && data.overallPercentage <= 100
+        && data.snapshot is map
+        && data.createdAt is timestamp;
+    }
+
+    // --- User Workspace Root Document ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'name',
+          'collegeName',
+          'department',
+          'semester',
+          'section',
+          'defaultMinAttendance',
+          'workingDays',
+          'semesterStartDate',
+          'semesterEndDate',
+          'onboardingCompleted',
+          'notificationPrefs',
+          'locationSettings',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /subjects/{subjectId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(subjectId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(subjectId)
+          && hasParentUser(userId)
+          && isValidSubject(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(subjectId)
+          && isValidSubject(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'code',
+            'instructor',
+            'color',
+            'credits',
+            'minAttendance',
+            'conductedOffset',
+            'attendedOffset'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(subjectId);
+      }
+
+      match /timetableSlots/{slotId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(slotId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(slotId)
+          && hasParentUser(userId)
+          && isValidTimetableSlot(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(slotId)
+          && isValidTimetableSlot(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'subjectId',
+            'dayOfWeek',
+            'startTime',
+            'endTime',
+            'room',
+            'sessionType'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(slotId);
+      }
+
+      match /academicEvents/{eventId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && hasParentUser(userId)
+          && isValidAcademicEvent(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidAcademicEvent(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'eventType',
+            'startDate',
+            'endDate',
+            'affectsAttendance',
+            'substituteDayOfWeek',
+            'description'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+
+      match /attendanceRecords/{recordId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && hasParentUser(userId)
+          && isValidAttendanceRecord(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidAttendanceRecord(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'verificationMethod',
+            'notes',
+            'startTime',
+            'endTime',
+            'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId);
+      }
+
+      match /plannedAbsences/{absenceId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(absenceId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(absenceId)
+          && hasParentUser(userId)
+          && isValidPlannedAbsence(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(absenceId)
+          && isValidPlannedAbsence(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reason']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(absenceId);
+      }
+
+      match /productivityEvents/{eventId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && hasParentUser(userId)
+          && isValidProductivityEvent(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidProductivityEvent(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'category',
+            'date',
+            'startTime',
+            'endTime',
+            'completed',
+            'priority',
+            'notes'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+
+      match /semesterArchives/{archiveId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(archiveId);
+        allow list: if isVerifiedOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(archiveId)
+          && hasParentUser(userId)
+          && isValidSemesterArchive(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(archiveId);
+      }
+    }
+  }
+}

@@ -1,0 +1,371 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Student profile, semester dates, institutional rules, and notification/location preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "collegeName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "semester": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "defaultMinAttendance": {
+          "type": "number"
+        },
+        "workingDays": {
+          "type": "array"
+        },
+        "semesterStartDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "semesterEndDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "onboardingCompleted": {
+          "type": "boolean"
+        },
+        "notificationPrefs": {
+          "type": "object"
+        },
+        "locationSettings": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "collegeName",
+        "department",
+        "semester",
+        "section",
+        "defaultMinAttendance",
+        "workingDays",
+        "semesterStartDate",
+        "semesterEndDate",
+        "onboardingCompleted",
+        "notificationPrefs",
+        "locationSettings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Enrolled course with credit weight, custom attendance threshold, and baseline counts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "code": { "type": "string", "maxLength": 32 },
+        "instructor": { "type": "string", "maxLength": 120 },
+        "color": { "type": "string", "maxLength": 24 },
+        "credits": { "type": "integer" },
+        "minAttendance": { "type": "number" },
+        "conductedOffset": { "type": "integer" },
+        "attendedOffset": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "code",
+        "instructor",
+        "color",
+        "credits",
+        "minAttendance",
+        "conductedOffset",
+        "attendedOffset",
+        "createdAt"
+      ]
+    },
+    "TimetableSlot": {
+      "title": "TimetableSlot",
+      "description": "Recurring weekly class timetable slot linked to a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": { "type": "integer" },
+        "dayOfWeek": { "type": "integer" },
+        "startTime": { "type": "string", "maxLength": 5 },
+        "endTime": { "type": "string", "maxLength": 5 },
+        "room": { "type": "string", "maxLength": 60 },
+        "sessionType": {
+          "type": "string",
+          "enum": ["lecture", "lab", "tutorial"],
+          "maxLength": 24
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "subjectId",
+        "dayOfWeek",
+        "startTime",
+        "endTime",
+        "room",
+        "sessionType",
+        "createdAt"
+      ]
+    },
+    "AcademicEvent": {
+      "title": "AcademicEvent",
+      "description": "Holiday, exam period, vacation, or special working day on the college calendar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "eventType": { "type": "string", "maxLength": 40 },
+        "startDate": { "type": "string", "maxLength": 10 },
+        "endDate": { "type": "string", "maxLength": 10 },
+        "affectsAttendance": { "type": "boolean" },
+        "substituteDayOfWeek": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "eventType",
+        "startDate",
+        "endDate",
+        "affectsAttendance",
+        "substituteDayOfWeek",
+        "description",
+        "createdAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Individual class session attendance log (manual or location-assisted).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": { "type": "integer" },
+        "slotId": { "type": "integer" },
+        "date": { "type": "string", "maxLength": 10 },
+        "startTime": { "type": "string", "maxLength": 5 },
+        "endTime": { "type": "string", "maxLength": 5 },
+        "status": {
+          "type": "string",
+          "enum": ["attended", "missed", "cancelled", "upcoming"],
+          "maxLength": 24
+        },
+        "verificationMethod": {
+          "type": "string",
+          "enum": ["manual", "location_assisted", "qr_ready"],
+          "maxLength": 32
+        },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "subjectId",
+        "slotId",
+        "date",
+        "startTime",
+        "endTime",
+        "status",
+        "verificationMethod",
+        "notes",
+        "updatedAt"
+      ]
+    },
+    "PlannedAbsence": {
+      "title": "PlannedAbsence",
+      "description": "Simulated or scheduled future planned absence.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": { "type": "string", "maxLength": 10 },
+        "subjectId": { "type": "integer" },
+        "slotId": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "status": {
+          "type": "string",
+          "enum": ["active", "cancelled"],
+          "maxLength": 24
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "date", "subjectId", "slotId", "reason", "status", "createdAt"]
+    },
+    "ProductivityEvent": {
+      "title": "ProductivityEvent",
+      "description": "Focus block, hackathon sprint, or applied web/Google Calendar event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 10 },
+        "startTime": { "type": "string", "maxLength": 5 },
+        "endTime": { "type": "string", "maxLength": 5 },
+        "completed": { "type": "boolean" },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high"],
+          "maxLength": 16
+        },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "category",
+        "date",
+        "startTime",
+        "endTime",
+        "completed",
+        "priority",
+        "notes",
+        "createdAt"
+      ]
+    },
+    "SemesterArchive": {
+      "title": "SemesterArchive",
+      "description": "Archived snapshot of a completed semester.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "semesterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "collegeName": { "type": "string", "maxLength": 180 },
+        "startDate": { "type": "string", "maxLength": 10 },
+        "endDate": { "type": "string", "maxLength": 10 },
+        "overallPercentage": { "type": "number" },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "semesterName",
+        "collegeName",
+        "startDate",
+        "endDate",
+        "overallPercentage",
+        "snapshot",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student profile and settings document owned by {userId}."
+    },
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Student's enrolled subjects."
+    },
+    "/users/{userId}/timetableSlots/{slotId}": {
+      "schema": { "$ref": "#/entities/TimetableSlot" },
+      "description": "Weekly timetable slots belonging to {userId}."
+    },
+    "/users/{userId}/academicEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AcademicEvent" },
+      "description": "Academic calendar holidays, exams, and special working days for {userId}."
+    },
+    "/users/{userId}/attendanceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Logged attendance records for {userId}."
+    },
+    "/users/{userId}/plannedAbsences/{absenceId}": {
+      "schema": { "$ref": "#/entities/PlannedAbsence" },
+      "description": "Simulated or planned absences for {userId}."
+    },
+    "/users/{userId}/productivityEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ProductivityEvent" },
+      "description": "Focus blocks and external event RSVPs for {userId}."
+    },
+    "/users/{userId}/semesterArchives/{archiveId}": {
+      "schema": { "$ref": "#/entities/SemesterArchive" },
+      "description": "Archived semester snapshots for {userId}."
+    }
+  }
+}

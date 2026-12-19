@@ -15,6 +15,12 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
+import {
+  bootstrapFirestoreWorkspace,
+  createFirestoreSemesterArchive,
+  restoreFirestoreWorkspace,
+  updateFirestoreProfile,
+} from '../lib/firestoreWorkspace.ts';
 import { getLocalTodayISO } from '../lib/attendanceEngine.ts';
 import { requestBrowserCoordinates } from '../lib/geolocation.ts';
 import {
@@ -51,7 +57,7 @@ export function SettingsView({
   onCheckCampusProximity,
   onReopenOnboarding,
 }: Props) {
-  const { getToken } = useAuth();
+  const { user, isDemoUser, getToken } = useAuth();
   const { theme, setTheme } = useTheme();
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -110,25 +116,35 @@ export function SettingsView({
       : 15;
     setSaving(true);
     try {
-      await apiRequest('/api/profile', getToken, {
-        method: 'PUT',
-        body: JSON.stringify({
-          name,
-          collegeName,
-          department,
-          semester,
-          section,
-          defaultMinAttendance: safeDefaultMin,
-          workingDays,
-          semesterStartDate,
-          semesterEndDate,
-          notificationPrefs: {
-            ...notifPrefs,
-            reminderMinutesBefore: safeReminderMins,
-          },
-          locationSettings: locSettings,
-        }),
-      });
+      const patch = {
+        name,
+        collegeName,
+        department,
+        semester,
+        section,
+        defaultMinAttendance: safeDefaultMin,
+        workingDays,
+        semesterStartDate,
+        semesterEndDate,
+        notificationPrefs: {
+          ...notifPrefs,
+          reminderMinutesBefore: safeReminderMins,
+        },
+        locationSettings: locSettings,
+      };
+      if (!isDemoUser && user) {
+        await updateFirestoreProfile(
+          user.uid,
+          user.email || '',
+          user.displayName || name,
+          patch
+        );
+      } else {
+        await apiRequest('/api/profile', getToken, {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        });
+      }
       await onRefreshWorkspace();
       setStatusMsg('Settings saved and forecasts updated.');
     } catch (err: unknown) {
@@ -152,13 +168,22 @@ export function SettingsView({
         lng: Number(coords.lng.toFixed(6)),
       };
       setLocSettings(updatedLoc);
-      await apiRequest('/api/profile', getToken, {
-        method: 'PUT',
-        body: JSON.stringify({ locationSettings: updatedLoc }),
-      });
+      if (!isDemoUser && user) {
+        await updateFirestoreProfile(
+          user.uid,
+          user.email || '',
+          user.displayName || name,
+          { locationSettings: updatedLoc }
+        );
+      } else {
+        await apiRequest('/api/profile', getToken, {
+          method: 'PUT',
+          body: JSON.stringify({ locationSettings: updatedLoc }),
+        });
+      }
       await onRefreshWorkspace();
       setStatusMsg(
-        `Campus coordinates captured (±${Math.round(coords.accuracy)}m GPS accuracy).`
+        `Campus coordinates captured (±${Math.round(coords.accuracy)}m GPS accuracy). Live class-time tracking is now active.`
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to capture GPS coordinates.');
@@ -170,7 +195,20 @@ export function SettingsView({
   const handleExport = async () => {
     setErrorMsg(null);
     try {
-      const backup = await apiRequest<Record<string, unknown>>('/api/export', getToken);
+      let backup: Record<string, unknown>;
+      if (!isDemoUser && user) {
+        const ws = await bootstrapFirestoreWorkspace(
+          user.uid,
+          user.email || '',
+          user.displayName || name
+        );
+        backup = {
+          exportedAt: new Date().toISOString(),
+          ...ws,
+        };
+      } else {
+        backup = await apiRequest<Record<string, unknown>>('/api/export', getToken);
+      }
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -193,11 +231,20 @@ export function SettingsView({
     setErrorMsg(null);
     try {
       const text = await file.text();
-      const json = JSON.parse(text);
-      await apiRequest('/api/restore', getToken, {
-        method: 'POST',
-        body: JSON.stringify(json),
-      });
+      const json = JSON.parse(text) as Record<string, unknown>;
+      if (!isDemoUser && user) {
+        await restoreFirestoreWorkspace(
+          user.uid,
+          user.email || '',
+          user.displayName || name,
+          json
+        );
+      } else {
+        await apiRequest('/api/restore', getToken, {
+          method: 'POST',
+          body: JSON.stringify(json),
+        });
+      }
       await onRefreshWorkspace();
       setStatusMsg('Backup restored successfully.');
     } catch (err: unknown) {
@@ -209,13 +256,27 @@ export function SettingsView({
     if (!archiveName.trim()) return;
     setErrorMsg(null);
     try {
-      await apiRequest('/api/archives', getToken, {
-        method: 'POST',
-        body: JSON.stringify({
-          semesterName: archiveName.trim(),
-          overallPercentage: overallPercentage ?? 0,
-        }),
-      });
+      if (!isDemoUser && user) {
+        const ws = await bootstrapFirestoreWorkspace(
+          user.uid,
+          user.email || '',
+          user.displayName || name
+        );
+        await createFirestoreSemesterArchive(
+          user.uid,
+          ws,
+          archiveName.trim(),
+          overallPercentage ?? 0
+        );
+      } else {
+        await apiRequest('/api/archives', getToken, {
+          method: 'POST',
+          body: JSON.stringify({
+            semesterName: archiveName.trim(),
+            overallPercentage: overallPercentage ?? 0,
+          }),
+        });
+      }
       await onRefreshWorkspace();
       setStatusMsg(`Archived snapshot "${archiveName.trim()}".`);
     } catch (err: unknown) {
@@ -469,13 +530,23 @@ export function SettingsView({
             <ShieldCheck className="w-4 h-4 text-safe mt-0.5 shrink-0" />
             <div className="space-y-1">
               <p>
-                Location is used strictly as a confirmation aid during scheduled class windows and is never tracked continuously in the background or shared with third parties.
+                Location runs automatically only while a scheduled class is active (±15 minutes of class time) to detect whether you are on campus or away and prompt you to mark Present or Absent.
               </p>
               <p className="text-muted">
-                Being on campus does not automatically mark classroom attendance — you will always be asked to confirm (&ldquo;Yes, I&apos;m attending&rdquo; / &ldquo;No&rdquo;).
+                Being on campus or away never auto-logs your attendance silently — it sends a notification &amp; banner asking you to confirm (&ldquo;Mark Present&rdquo; / &ldquo;Mark Absent&rdquo;).
               </p>
             </div>
           </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-ink cursor-pointer">
+            <input
+              type="checkbox"
+              checked={locSettings.askOnlyDuringClass}
+              onChange={(e) => setLocSettings({ ...locSettings, askOnlyDuringClass: e.target.checked })}
+              className="rounded border-rule accent-[var(--aw-accent)]"
+            />
+            <span>Track and notify strictly during active class hours (recommended)</span>
+          </label>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>

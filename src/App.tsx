@@ -1,22 +1,47 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Bell,
   BookOpen,
   Calendar,
   CalendarOff,
+  Check,
   Home,
   LayoutDashboard,
   Loader2,
   LogOut,
+  Mail,
+  MapPin,
   Menu,
+  RefreshCw,
   Rocket,
   Settings,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import heroStudyImg from './assets/images/landing_study_desk_1796314211140.jpg';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { apiRequest } from './lib/apiClient.ts';
+import {
+  batchCreateFirestoreAcademicEvents,
+  batchCreateFirestorePlannedAbsences,
+  bootstrapFirestoreWorkspace,
+  createFirestoreAcademicEvent,
+  createFirestorePlannedAbsence,
+  createFirestoreProductivityEvent,
+  createFirestoreSubject,
+  createFirestoreTimetableSlot,
+  deleteFirestoreAcademicEvent,
+  deleteFirestoreAttendanceRecord,
+  deleteFirestorePlannedAbsence,
+  deleteFirestoreProductivityEvent,
+  deleteFirestoreSubject,
+  deleteFirestoreTimetableSlot,
+  updateFirestorePlannedAbsence,
+  updateFirestoreProductivityEvent,
+  updateFirestoreSubject,
+  upsertFirestoreAttendanceRecord,
+} from './lib/firestoreWorkspace.ts';
 import {
   computeOverallSummary,
   computeSubjectForecasts,
@@ -27,7 +52,9 @@ import {
 } from './lib/attendanceEngine.ts';
 import {
   computeDistanceMeters,
+  CoordinatesResult,
   findActiveClassWindow,
+  LocationPromptState,
   requestBrowserCoordinates,
 } from './lib/geolocation.ts';
 import {
@@ -43,6 +70,7 @@ import {
   TimetableSlot,
   UserProfile,
 } from './types/attendwise.ts';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { OnboardingWizard } from './components/OnboardingWizard.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { CalendarView } from './components/CalendarView.tsx';
@@ -80,6 +108,14 @@ interface WorkspacePayload {
   semesterArchives: SemesterArchive[];
 }
 
+interface AgentClientMutation {
+  type: 'create_productivity_block' | 'create_planned_absence' | 'update_subject_credits';
+  syncToGoogleCalendar?: boolean;
+  payload?: Record<string, unknown>;
+  subjectId?: number;
+  credits?: number;
+}
+
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'calendar', label: 'Calendar', icon: Calendar },
@@ -113,12 +149,20 @@ function AttendWiseShell() {
   const {
     user,
     isDemoUser,
+    requiresEmailVerification,
     loading: authLoading,
     authError,
+    authNotice,
     googleAccessToken,
     calendarConnected,
     calendarError,
     signInWithGoogle,
+    signUpWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resendVerificationEmail,
+    refreshUserSession,
+    clearAuthMessages,
     connectGoogleCalendar,
     clearGoogleCalendarToken,
     clearCalendarError,
@@ -126,6 +170,7 @@ function AttendWiseShell() {
     logout,
     getToken,
   } = useAuth();
+
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -134,6 +179,14 @@ function AttendWiseShell() {
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [forceOnboarding, setForceOnboarding] = useState(false);
   const [showLanding, setShowLanding] = useState(false);
+
+  // Auth Modal State (Sign In / Sign Up)
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup' | null>(null);
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [verifyingBusy, setVerifyingBusy] = useState(false);
 
   // Two-way Google Calendar sync state
   const [googleCalendarEvents, setGoogleCalendarEvents] = useState<GoogleCalendarEventItem[]>([]);
@@ -144,18 +197,33 @@ function AttendWiseShell() {
     useState<GoogleCalendarSyncRequest | null>(null);
   const [confirmingCalendarWrite, setConfirmingCalendarWrite] = useState(false);
 
-  const [locationPromptSession, setLocationPromptSession] =
-    useState<CalendarSessionInstance | null>(null);
+  // Live class-time location tracking & prompt state
+  const [locationPrompt, setLocationPrompt] = useState<LocationPromptState | null>(null);
   const [locationBannerMsg, setLocationBannerMsg] = useState<string | null>(null);
+  const [locationTrackingStatus, setLocationTrackingStatus] = useState<string | null>(null);
+  const [locationPromptBusy, setLocationPromptBusy] = useState(false);
+  const notifiedSessionKeysRef = useRef<Set<string>>(new Set());
+  const dismissedPromptKeysRef = useRef<Set<string>>(new Set());
+  const lastWatchCheckMsRef = useRef<number>(0);
 
   const todayDate = getLocalTodayISO();
+  const useFirestore = Boolean(user && !isDemoUser);
 
   const fetchWorkspace = useCallback(async () => {
-    if (!user) return;
+    if (!user || requiresEmailVerification) return;
     setLoadingWorkspace(true);
     setWorkspaceError(null);
     try {
-      const data = await apiRequest<WorkspacePayload>('/api/bootstrap', getToken);
+      let data: WorkspacePayload;
+      if (!isDemoUser) {
+        data = await bootstrapFirestoreWorkspace(
+          user.uid,
+          user.email || '',
+          user.displayName || 'Student'
+        );
+      } else {
+        data = await apiRequest<WorkspacePayload>('/api/bootstrap', getToken);
+      }
       setWorkspace({
         ...data,
         profile: {
@@ -165,23 +233,109 @@ function AttendWiseShell() {
         },
       });
     } catch (err: unknown) {
-      setWorkspaceError(err instanceof Error ? err.message : 'Failed to load workspace.');
+      let msg = err instanceof Error ? err.message : 'Failed to load workspace.';
+      try {
+        const parsed = JSON.parse(msg) as { error?: string };
+        if (parsed?.error) msg = parsed.error;
+      } catch {
+        // ignore plain strings
+      }
+      setWorkspaceError(msg);
     } finally {
       setLoadingWorkspace(false);
     }
-  }, [user, getToken]);
+  }, [user, isDemoUser, requiresEmailVerification, getToken]);
 
   useEffect(() => {
-    if (user) {
+    if (user && !requiresEmailVerification) {
       fetchWorkspace();
-    } else {
+    } else if (!user) {
       setWorkspace(null);
       setShowLanding(false);
       setGoogleCalendarEvents([]);
       setLastCalendarSyncAt(null);
       setCalendarSyncMessage(null);
+      setLocationPrompt(null);
+      setLocationTrackingStatus(null);
+      notifiedSessionKeysRef.current.clear();
+      dismissedPromptKeysRef.current.clear();
     }
-  }, [user, fetchWorkspace]);
+  }, [user, requiresEmailVerification, fetchWorkspace]);
+
+  const openAuthModal = useCallback(
+    (mode: 'signin' | 'signup') => {
+      clearAuthMessages();
+      setAuthPassword('');
+      setAuthModalMode(mode);
+    },
+    [clearAuthMessages]
+  );
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthSubmitting(true);
+    try {
+      if (authModalMode === 'signup') {
+        const ok = await signUpWithEmail(authName, authEmail, authPassword);
+        if (ok) {
+          setAuthModalMode(null);
+          setShowLanding(false);
+        }
+      } else {
+        const ok = await signInWithEmail(authEmail, authPassword);
+        if (ok) {
+          setAuthModalMode(null);
+          setShowLanding(false);
+        }
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleGoogleModalAction = async () => {
+    setAuthSubmitting(true);
+    try {
+      const ok =
+        authModalMode === 'signup' ? await signUpWithGoogle() : await signInWithGoogle();
+      if (ok) {
+        setAuthModalMode(null);
+        setShowLanding(false);
+        if (!window.history.state?.awWorkspace) {
+          window.history.pushState({ awWorkspace: true }, '', '#workspace');
+        }
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const saveProductivityUpdate = useCallback(
+    async (id: number, patch: Partial<ProductivityEvent>) => {
+      if (useFirestore && user) {
+        await updateFirestoreProductivityEvent(user.uid, id, patch);
+      } else {
+        await apiRequest(`/api/productivity/${id}`, getToken, {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        });
+      }
+    },
+    [useFirestore, user, getToken]
+  );
+
+  const createProductivityItem = useCallback(
+    async (payload: Omit<ProductivityEvent, 'id' | 'userId'>): Promise<ProductivityEvent> => {
+      if (useFirestore && user) {
+        return createFirestoreProductivityEvent(user.uid, payload);
+      }
+      return apiRequest<ProductivityEvent>('/api/productivity', getToken, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+    [useFirestore, user, getToken]
+  );
 
   const syncWithGoogleCalendar = useCallback(
     async (tokenOverride?: string) => {
@@ -216,38 +370,31 @@ function AttendWiseShell() {
               g.completedInCalendar !== matched.completed;
 
             if (changed) {
-              await apiRequest(`/api/productivity/${matched.id}`, getToken, {
-                method: 'PUT',
-                body: JSON.stringify({
-                  title: g.summary,
-                  date: g.date,
-                  startTime: targetStart,
-                  endTime: targetEnd,
-                  completed: g.completedInCalendar,
-                }),
+              await saveProductivityUpdate(matched.id, {
+                title: g.summary,
+                date: g.date,
+                startTime: targetStart,
+                endTime: targetEnd,
+                completed: g.completedInCalendar,
               });
               updatedCount++;
             }
           } else if (g.summary && g.summary !== 'Untitled Event') {
-            // Import newly added Google Calendar events directly into AttendWise
             const alreadyByKey = existingProds.some(
               (p) => p.date === g.date && p.title.toLowerCase().trim() === g.summary.toLowerCase().trim()
             );
             if (!alreadyByKey) {
               const cleanedDesc = g.description.slice(0, 260);
               const tag = `[GCal:${g.id}]`;
-              await apiRequest('/api/productivity', getToken, {
-                method: 'POST',
-                body: JSON.stringify({
-                  title: g.summary.slice(0, 140),
-                  category: classifyImportedCategory(g.summary),
-                  date: g.date,
-                  startTime: g.startTime || '18:00',
-                  endTime: g.endTime > g.startTime ? g.endTime : '19:30',
-                  completed: g.completedInCalendar,
-                  priority: 'medium',
-                  notes: [cleanedDesc, tag].filter(Boolean).join(' ').slice(0, 390),
-                }),
+              await createProductivityItem({
+                title: g.summary.slice(0, 140),
+                category: classifyImportedCategory(g.summary),
+                date: g.date,
+                startTime: g.startTime || '18:00',
+                endTime: g.endTime > g.startTime ? g.endTime : '19:30',
+                completed: g.completedInCalendar,
+                priority: 'medium',
+                notes: [cleanedDesc, tag].filter(Boolean).join(' ').slice(0, 390),
               });
               importedCount++;
             }
@@ -279,7 +426,8 @@ function AttendWiseShell() {
       googleAccessToken,
       todayDate,
       workspace?.productivityEvents,
-      getToken,
+      saveProductivityUpdate,
+      createProductivityItem,
       fetchWorkspace,
       clearGoogleCalendarToken,
       clearCalendarError,
@@ -329,11 +477,8 @@ function AttendWiseShell() {
             (p) => p.id === pendingCalendarRequest.attendwiseProdId
           );
           if (existing && !existing.notes.includes(`[GCal:${createdGcal.id}]`)) {
-            await apiRequest(`/api/productivity/${existing.id}`, getToken, {
-              method: 'PUT',
-              body: JSON.stringify({
-                notes: `${existing.notes} [GCal:${createdGcal.id}]`.trim().slice(0, 390),
-              }),
+            await saveProductivityUpdate(existing.id, {
+              notes: `${existing.notes} [GCal:${createdGcal.id}]`.trim().slice(0, 390),
             });
           }
         }
@@ -359,13 +504,14 @@ function AttendWiseShell() {
     googleAccessToken,
     connectGoogleCalendar,
     workspace?.productivityEvents,
-    getToken,
+    saveProductivityUpdate,
     syncWithGoogleCalendar,
     clearGoogleCalendarToken,
   ]);
 
   const handleEnterDemo = useCallback(async () => {
     setShowLanding(false);
+    setAuthModalMode(null);
     await signInAsDemoUser();
     if (!window.history.state?.awWorkspace) {
       window.history.pushState({ awWorkspace: true }, '', '#workspace');
@@ -448,54 +594,234 @@ function AttendWiseShell() {
     );
   }, [engineInput, forecasts, workspace]);
 
-  const handleCheckCampusProximity = useCallback(async () => {
-    if (!workspace) return;
-    const loc = workspace.profile.locationSettings;
-    setLocationBannerMsg(null);
-    if (!loc.enabled || loc.lat === null || loc.lng === null) {
-      setLocationBannerMsg('Set your campus coordinates in Settings first to use location check-in.');
-      return;
-    }
+  const sendClassBrowserNotification = useCallback(
+    (
+      activeClass: CalendarSessionInstance,
+      outcome: 'on_campus' | 'away_from_campus' | 'gps_unavailable',
+      distMeters: number | null,
+      campusLabel: string,
+      forceNotify: boolean
+    ) => {
+      if (!forceNotify && notifiedSessionKeysRef.current.has(activeClass.key)) {
+        return;
+      }
+      notifiedSessionKeysRef.current.add(activeClass.key);
 
-    const activeClass = findActiveClassWindow(todaySessions);
-    if (loc.askOnlyDuringClass && !activeClass) {
-      setLocationBannerMsg(
-        'No scheduled class is currently active within the ±15 min check-in window.'
-      );
-      return;
-    }
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+        return;
+      }
 
-    try {
-      const coords = await requestBrowserCoordinates();
-      const dist = computeDistanceMeters(coords.lat, coords.lng, loc.lat, loc.lng);
-      const effectiveRadius = loc.radiusMeters + Math.min(100, coords.accuracy);
-      if (dist <= effectiveRadius) {
-        if (activeClass) {
-          setLocationPromptSession(activeClass);
-          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            try {
-              new Notification(`AttendWise: ${activeClass.subjectName}`, {
-                body: `Your ${activeClass.subjectName} class is scheduled now. Are you attending this class?`,
-              });
-            } catch {
-              // Some embedded/mobile environments block Notification constructor
-            }
-          }
-        } else {
+      const title =
+        outcome === 'on_campus'
+          ? `AttendWise: In ${campusLabel} for ${activeClass.subjectName}`
+          : outcome === 'away_from_campus'
+          ? `AttendWise: ${activeClass.subjectName} class is active`
+          : `AttendWise: ${activeClass.subjectName} (${activeClass.startTime})`;
+
+      const body =
+        outcome === 'on_campus'
+          ? `You are inside campus (${distMeters ?? 0}m from center). Open AttendWise to mark Present or Absent.`
+          : outcome === 'away_from_campus'
+          ? `Class started and you're ${distMeters ?? '?'}m away from ${campusLabel}. Mark Present or Absent?`
+          : `Your ${activeClass.subjectName} class is live (${activeClass.startTime}–${activeClass.endTime}). Mark Present or Absent.`;
+
+      try {
+        const notif = new Notification(title, {
+          body,
+          tag: `attendwise-class-${activeClass.key}`,
+        });
+        notif.onclick = () => {
+          window.focus();
+          setActiveTab('dashboard');
+          notif.close();
+        };
+      } catch {
+        // Embedded environments may block Notification constructor
+      }
+    },
+    []
+  );
+
+  const evaluateCampusProximity = useCallback(
+    async ({
+      manual = false,
+      coordsOverride,
+    }: {
+      manual?: boolean;
+      coordsOverride?: CoordinatesResult;
+    } = {}) => {
+      if (!workspace) return;
+      const loc = workspace.profile.locationSettings;
+      const leadMins = workspace.profile.notificationPrefs?.reminderMinutesBefore ?? 15;
+      const campusLabel = loc.collegeName || workspace.profile.collegeName || 'campus';
+
+      if (manual) {
+        setLocationBannerMsg(null);
+      }
+
+      if (!loc.enabled || loc.lat === null || loc.lng === null) {
+        setLocationPrompt(null);
+        setLocationTrackingStatus(null);
+        if (manual) {
           setLocationBannerMsg(
-            `You are inside ${loc.collegeName || 'campus'} (${Math.round(dist)}m from center).`
+            'Set your campus coordinates in Settings first to use live class-time tracking.'
           );
         }
-      } else {
-        setLocationPromptSession(null);
-        setLocationBannerMsg(
-          `You are ${Math.round(dist)}m away from ${loc.collegeName || 'campus'} (geofence ${loc.radiusMeters}m).`
-        );
+        return;
       }
-    } catch (err: unknown) {
-      setLocationBannerMsg(err instanceof Error ? err.message : 'Unable to check campus location.');
-    }
+
+      const activeClass = findActiveClassWindow(todaySessions, new Date(), leadMins, 15);
+      if (manual && activeClass) {
+        dismissedPromptKeysRef.current.delete(activeClass.key);
+      }
+
+      if (!activeClass && (loc.askOnlyDuringClass || !manual)) {
+        setLocationPrompt(null);
+        setLocationTrackingStatus('Live class tracking on · Waiting for next active class window');
+        if (manual) {
+          setLocationBannerMsg(
+            `No scheduled class is active right now (checks automatically ${leadMins}m before through 15m after class).`
+          );
+        }
+        return;
+      }
+
+      if (activeClass && !manual && dismissedPromptKeysRef.current.has(activeClass.key)) {
+        return;
+      }
+
+      try {
+        const coords = coordsOverride || (await requestBrowserCoordinates());
+        const dist = Math.round(computeDistanceMeters(coords.lat, coords.lng, loc.lat, loc.lng));
+        const effectiveRadius = loc.radiusMeters + Math.min(100, coords.accuracy);
+        const inside = dist <= effectiveRadius;
+
+        if (activeClass) {
+          const status = inside ? 'on_campus' : 'away_from_campus';
+          const detail = inside
+            ? `Are you attending? Confirm Present or Absent.`
+            : `Outside ${loc.radiusMeters}m campus radius. Mark Present if inside, or Absent if away.`;
+
+          setLocationPrompt({
+            session: activeClass,
+            status,
+            distanceMeters: dist,
+            radiusMeters: loc.radiusMeters,
+            campusName: campusLabel,
+            detail,
+          });
+          setLocationTrackingStatus(
+            inside
+              ? `Live class check · Inside ${campusLabel} (${dist}m away)`
+              : `Live class check · ${dist}m away from ${campusLabel}`
+          );
+          sendClassBrowserNotification(activeClass, status, dist, campusLabel, manual);
+        } else {
+          setLocationPrompt(null);
+          setLocationTrackingStatus(
+            inside
+              ? `Inside ${campusLabel} (${dist}m from center)`
+              : `${dist}m away from ${campusLabel}`
+          );
+          if (manual) {
+            setLocationBannerMsg(
+              inside
+                ? `You are inside ${campusLabel} (${dist}m from center).`
+                : `You are ${dist}m away from ${campusLabel} (geofence ${loc.radiusMeters}m).`
+            );
+          }
+        }
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : 'Unable to check campus location.';
+        if (activeClass) {
+          setLocationPrompt({
+            session: activeClass,
+            status: 'gps_unavailable',
+            distanceMeters: null,
+            radiusMeters: loc.radiusMeters,
+            campusName: campusLabel,
+            detail: `${errMsg} You can still mark Present or Absent below.`,
+          });
+          setLocationTrackingStatus(`Live class check · GPS unavailable (${activeClass.subjectName})`);
+          sendClassBrowserNotification(activeClass, 'gps_unavailable', null, campusLabel, manual);
+        } else if (manual) {
+          setLocationBannerMsg(errMsg);
+        }
+      }
+    },
+    [workspace, todaySessions, sendClassBrowserNotification]
+  );
+
+  const handleCheckCampusProximity = useCallback(async () => {
+    await evaluateCampusProximity({ manual: true });
+  }, [evaluateCampusProximity]);
+
+  const activeLiveClass = useMemo(() => {
+    if (!workspace) return null;
+    const leadMins = workspace.profile.notificationPrefs?.reminderMinutesBefore ?? 15;
+    return findActiveClassWindow(todaySessions, new Date(), leadMins, 15);
   }, [workspace, todaySessions]);
+
+  const activeLiveClassKey = activeLiveClass?.key || null;
+
+  // Automatic class-time location tracking loop (fires notification + Present/Absent prompt when a class begins)
+  useEffect(() => {
+    if (
+      !workspace ||
+      !workspace.profile.onboardingCompleted ||
+      requiresEmailVerification ||
+      showLanding
+    ) {
+      return;
+    }
+    const loc = workspace.profile.locationSettings;
+    if (!loc.enabled || loc.lat === null || loc.lng === null) {
+      setLocationPrompt(null);
+      setLocationTrackingStatus(null);
+      return;
+    }
+
+    void evaluateCampusProximity({ manual: false });
+    const intervalId = window.setInterval(() => {
+      void evaluateCampusProximity({ manual: false });
+    }, 30000);
+
+    let watchId: number | null = null;
+    if (activeLiveClassKey && typeof navigator !== 'undefined' && navigator.geolocation) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const now = Date.now();
+          if (now - lastWatchCheckMsRef.current < 15000) return;
+          lastWatchCheckMsRef.current = now;
+          void evaluateCampusProximity({
+            manual: false,
+            coordsOverride: {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            },
+          });
+        },
+        () => {
+          // Handled via periodic check fallback
+        },
+        { enableHighAccuracy: true, maximumAge: 15000, timeout: 10000 }
+      );
+    }
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+    };
+  }, [
+    workspace,
+    requiresEmailVerification,
+    showLanding,
+    activeLiveClassKey,
+    evaluateCampusProximity,
+  ]);
 
   // Action handlers
   const handleMarkAttendance = async (
@@ -503,25 +829,50 @@ function AttendWiseShell() {
     status: 'attended' | 'missed' | 'cancelled',
     method: 'manual' | 'location_assisted' = 'manual'
   ) => {
-    await apiRequest('/api/attendance', getToken, {
-      method: 'POST',
-      body: JSON.stringify({
-        recordId: sess.recordId,
-        subjectId: sess.subjectId,
-        slotId: sess.slotId,
-        date: sess.date,
-        startTime: sess.startTime,
-        endTime: sess.endTime,
-        status,
-        verificationMethod: method,
-        notes: sess.notes,
-      }),
-    });
-    if (locationPromptSession?.key === sess.key) {
-      setLocationPromptSession(null);
+    if (useFirestore && user && workspace) {
+      await upsertFirestoreAttendanceRecord(
+        user.uid,
+        {
+          recordId: sess.recordId,
+          subjectId: sess.subjectId,
+          slotId: sess.slotId,
+          date: sess.date,
+          startTime: sess.startTime,
+          endTime: sess.endTime,
+          status,
+          verificationMethod: method,
+          notes: sess.notes,
+        },
+        workspace.attendanceRecords
+      );
+    } else {
+      await apiRequest('/api/attendance', getToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          recordId: sess.recordId,
+          subjectId: sess.subjectId,
+          slotId: sess.slotId,
+          date: sess.date,
+          startTime: sess.startTime,
+          endTime: sess.endTime,
+          status,
+          verificationMethod: method,
+          notes: sess.notes,
+        }),
+      });
+    }
+    if (locationPrompt?.session.key === sess.key) {
+      setLocationPrompt(null);
     }
     await fetchWorkspace();
   };
+
+  const handleDismissLocationPrompt = useCallback(() => {
+    if (locationPrompt) {
+      dismissedPromptKeysRef.current.add(locationPrompt.session.key);
+      setLocationPrompt(null);
+    }
+  }, [locationPrompt]);
 
   if (authLoading) {
     return (
@@ -531,12 +882,96 @@ function AttendWiseShell() {
     );
   }
 
+  // Email verification gate for newly signed-up / unverified Email+Password accounts
+  if (user && requiresEmailVerification && !showLanding) {
+    return (
+      <div className="min-h-screen bg-canvas text-ink flex items-center justify-center p-6">
+        <div className="aw-card-3d max-w-md w-full p-6 sm:p-8 space-y-5">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleReturnToLanding}
+              className="inline-flex items-center gap-2 text-xs font-semibold text-accent hover:underline"
+            >
+              <Home className="w-4 h-4" />
+              Back to Home
+            </button>
+            <ThemeToggle />
+          </div>
+
+          <div className="space-y-2">
+            <div className="w-11 h-11 rounded-xl bg-accent-soft border border-accent/30 text-accent flex items-center justify-center">
+              <Mail className="w-5 h-5" />
+            </div>
+            <h1 className="text-xl font-bold font-display text-ink">
+              Verify your email to unlock your cloud workspace
+            </h1>
+            <p className="text-xs text-muted leading-relaxed">
+              We require verified email ownership before reading or saving data to your private cloud database for{' '}
+              <span className="font-semibold text-ink">{user.email}</span>.
+            </p>
+          </div>
+
+          {authError && (
+            <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
+              {authError}
+            </div>
+          )}
+          {authNotice && (
+            <div className="p-3 text-xs text-safe bg-safe-soft border border-safe/30 rounded-md">
+              {authNotice}
+            </div>
+          )}
+
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              disabled={verifyingBusy}
+              onClick={async () => {
+                setVerifyingBusy(true);
+                try {
+                  await refreshUserSession();
+                } finally {
+                  setVerifyingBusy(false);
+                }
+              }}
+              className="w-full aw-btn-3d py-2.5 px-4 text-xs font-semibold inline-flex items-center justify-center gap-2"
+            >
+              {verifyingBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              I&apos;ve verified my email — continue
+            </button>
+
+            <button
+              type="button"
+              onClick={resendVerificationEmail}
+              className="w-full aw-btn-3d-secondary py-2.5 px-4 text-xs font-semibold"
+            >
+              Resend verification email
+            </button>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="w-full py-2 text-xs font-medium text-muted hover:text-crit"
+            >
+              Sign out / Use another account
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!user || showLanding) {
     return (
       <div className="min-h-screen bg-canvas text-ink flex flex-col">
         {/* Top Bar: Wordmark — Navigation — Action */}
         <header className="sticky top-0 z-30 bg-surface/80 backdrop-blur-xl border-b border-rule/80">
-          <div className="max-w-6xl w-full mx-auto px-6 h-16 flex items-center justify-between gap-8">
+          <div className="max-w-6xl w-full mx-auto px-6 h-16 flex items-center justify-between gap-6">
             <a
               href="#top"
               className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-ink font-display whitespace-nowrap shrink-0"
@@ -592,13 +1027,22 @@ function AttendWiseShell() {
                   Open workspace
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={signInWithGoogle}
-                  className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-                >
-                  Sign in with Google
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('signin')}
+                    className="aw-btn-3d-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                  >
+                    Sign in
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('signup')}
+                    className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                  >
+                    Sign up
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -611,7 +1055,7 @@ function AttendWiseShell() {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-stretch aw-reveal">
                 <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
                   <p className="text-xs font-semibold tracking-wide text-warn">
-                    Smart semester forecasting · Live attendance ledger
+                    Smart semester forecasting · Cloud-synced attendance ledger
                   </p>
 
                   <h1 className="font-display text-[clamp(2.35rem,4.1vw,3.65rem)] font-bold text-ink tracking-[-0.025em] leading-[1.06] text-balance">
@@ -619,16 +1063,16 @@ function AttendWiseShell() {
                   </h1>
 
                   <p className="text-[16px] text-muted leading-[1.6] max-w-[54ch]">
-                    Upload your weekly timetable and college calendar. AttendWise strips out holidays, tracks every lecture against your minimum requirement, and tells you the exact number of safe absences left in each course.
+                    Upload your weekly timetable and college calendar. AttendWise strips out holidays, tracks every lecture against your minimum requirement, and syncs your semester permanently in your account.
                   </p>
 
-                  {authError && (
+                  {authError && !authModalMode && (
                     <div className="aw-tile-coral p-3.5 text-xs text-crit font-medium max-w-md">
                       {authError}
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-3.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
                     {user ? (
                       <>
                         <button
@@ -655,24 +1099,31 @@ function AttendWiseShell() {
                       <>
                         <button
                           type="button"
-                          onClick={handleEnterDemo}
+                          onClick={() => openAuthModal('signup')}
                           className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
                         >
-                          Open demo mode
+                          Sign up free
                         </button>
                         <button
                           type="button"
-                          onClick={signInWithGoogle}
-                          className="aw-btn-3d-secondary px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                          onClick={() => openAuthModal('signin')}
+                          className="aw-btn-3d-secondary px-5 py-3 text-sm font-semibold whitespace-nowrap"
                         >
-                          Sign in with Google
+                          Sign in
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleEnterDemo}
+                          className="px-4 py-3 text-sm font-semibold text-accent hover:underline underline-offset-4 whitespace-nowrap"
+                        >
+                          Open demo mode
                         </button>
                       </>
                     )}
                   </div>
 
                   <p className="text-xs text-muted pt-1 max-w-[52ch]">
-                    Works with timetable PDFs, spreadsheet exports, and photos. Syncs across devices when signed in with Google.
+                    Works with timetable PDFs, spreadsheet exports, and photos. Sign in with Google or Email to store all classes, records, and focus plans permanently.
                   </p>
                 </div>
 
@@ -779,7 +1230,7 @@ function AttendWiseShell() {
                   Open days and campus check-in
                 </h3>
                 <p className="text-sm text-muted leading-relaxed">
-                  Scan upcoming weeks for low-load days to block coding sprints or project work. Turn on optional campus proximity checks to confirm class attendance faster.
+                  Scan upcoming weeks for low-load days to block coding sprints or project work. Turn on optional campus proximity checks to get Present or Absent reminders during live class hours.
                 </p>
                 <p className="text-xs font-semibold text-warn pt-1">
                   Location prompts stay off unless you enable them.
@@ -795,6 +1246,147 @@ function AttendWiseShell() {
             <span>Attendance ledger and semester planner for university students</span>
           </div>
         </footer>
+
+        {/* Dedicated Sign In / Sign Up Modal */}
+        {authModalMode && (
+          <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="aw-card-3d w-full max-w-md p-6 sm:p-7 space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold font-display text-ink">
+                    {authModalMode === 'signup' ? 'Create your AttendWise account' : 'Sign in to AttendWise'}
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
+                    {authModalMode === 'signup'
+                      ? 'Save your timetable, attendance records, and focus plans securely in the cloud.'
+                      : 'Access your saved semester courses and attendance history.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalMode(null)}
+                  aria-label="Close authentication modal"
+                  className="p-1 text-muted hover:text-ink rounded"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Tabs: Sign In vs Sign Up */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-subtle border border-rule">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('signin')}
+                  className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                    authModalMode === 'signin'
+                      ? 'bg-surface text-ink shadow-xs'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('signup')}
+                  className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                    authModalMode === 'signup'
+                      ? 'bg-surface text-ink shadow-xs'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Sign Up
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={authSubmitting}
+                onClick={handleGoogleModalAction}
+                className="w-full aw-btn-3d-secondary py-2.5 px-4 text-xs font-semibold inline-flex items-center justify-center gap-2"
+              >
+                <ShieldCheck className="w-4 h-4 text-accent" />
+                {authModalMode === 'signup' ? 'Sign up with Google' : 'Continue with Google'}
+              </button>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-rule" />
+                <span className="shrink mx-3 text-[11px] text-muted">or use email &amp; password</span>
+                <div className="flex-grow border-t border-rule" />
+              </div>
+
+              {authError && (
+                <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
+                  {authError}
+                </div>
+              )}
+              {authNotice && (
+                <div className="p-3 text-xs text-safe bg-safe-soft border border-safe/30 rounded-md">
+                  {authNotice}
+                </div>
+              )}
+
+              <form onSubmit={handleAuthSubmit} className="space-y-3.5">
+                {authModalMode === 'signup' && (
+                  <div>
+                    <label className="block text-xs font-medium text-ink mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={authName}
+                      onChange={(e) => setAuthName(e.target.value)}
+                      placeholder="e.g. Aarav Sharma"
+                      className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-ink mb-1">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="student@university.edu"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-ink mb-1">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="w-full aw-btn-3d py-2.5 px-4 text-xs font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  {authSubmitting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  {authModalMode === 'signup' ? 'Create Account' : 'Sign In'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -816,13 +1408,22 @@ function AttendWiseShell() {
         <div className="bg-surface border border-rule rounded-md p-6 max-w-md w-full space-y-3 text-center">
           <p className="text-sm font-semibold text-ink font-display">Could not load workspace</p>
           <p className="text-xs text-crit">{workspaceError}</p>
-          <button
-            type="button"
-            onClick={fetchWorkspace}
-            className="px-4 py-2 text-xs font-semibold text-accent-ink bg-accent hover:bg-accent-hover rounded-md transition-colors duration-150"
-          >
-            Try again
-          </button>
+          <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={fetchWorkspace}
+              className="px-4 py-2 text-xs font-semibold text-accent-ink bg-accent hover:bg-accent-hover rounded-md transition-colors duration-150"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={handleReturnToLanding}
+              className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
+            >
+              Home
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -926,7 +1527,9 @@ function AttendWiseShell() {
               <div className="text-xs font-semibold text-ink truncate">
                 {workspace.profile.name || user.displayName || 'Student'}
               </div>
-              <div className="text-[11px] text-muted truncate">{user.email}</div>
+              <div className="text-[11px] text-muted truncate">
+                {isDemoUser ? 'Demo session' : user.email}
+              </div>
             </div>
           </div>
           <button
@@ -1094,6 +1697,95 @@ function AttendWiseShell() {
             </div>
           )}
 
+          {/* Persistent Live Class-Time Location Prompt when user is outside Dashboard tab */}
+          {locationPrompt && activeTab !== 'dashboard' && (
+            <div
+              className={`rounded-md p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border ${
+                locationPrompt.status === 'on_campus'
+                  ? 'bg-safe-soft border-safe/40'
+                  : locationPrompt.status === 'away_from_campus'
+                  ? 'bg-warn-soft border-warn/40'
+                  : 'bg-accent-soft border-accent/30'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <MapPin
+                  className={`w-5 h-5 mt-0.5 shrink-0 ${
+                    locationPrompt.status === 'on_campus'
+                      ? 'text-safe'
+                      : locationPrompt.status === 'away_from_campus'
+                      ? 'text-warn'
+                      : 'text-accent'
+                  }`}
+                />
+                <div>
+                  <div className="text-sm font-semibold text-ink font-display">
+                    {locationPrompt.status === 'on_campus'
+                      ? `In class range (${locationPrompt.distanceMeters ?? 0}m from ${locationPrompt.campusName})`
+                      : locationPrompt.status === 'away_from_campus'
+                      ? `Live class active — ${locationPrompt.distanceMeters ?? '?'}m away from ${locationPrompt.campusName}`
+                      : 'Live class active now'}
+                  </div>
+                  <p className="text-xs text-muted mt-0.5">
+                    <span className="font-semibold text-ink">
+                      {locationPrompt.session.subjectName}
+                    </span>{' '}
+                    ({locationPrompt.session.startTime}–{locationPrompt.session.endTime}) ·{' '}
+                    {locationPrompt.detail}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={locationPromptBusy}
+                  onClick={async () => {
+                    setLocationPromptBusy(true);
+                    try {
+                      await handleMarkAttendance(
+                        locationPrompt.session,
+                        'attended',
+                        'location_assisted'
+                      );
+                    } finally {
+                      setLocationPromptBusy(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold text-white bg-safe hover:opacity-90 rounded-md whitespace-nowrap"
+                >
+                  Mark Present
+                </button>
+                <button
+                  type="button"
+                  disabled={locationPromptBusy}
+                  onClick={async () => {
+                    setLocationPromptBusy(true);
+                    try {
+                      await handleMarkAttendance(
+                        locationPrompt.session,
+                        'missed',
+                        'location_assisted'
+                      );
+                    } finally {
+                      setLocationPromptBusy(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold text-white bg-crit hover:opacity-90 rounded-md whitespace-nowrap"
+                >
+                  Mark Absent
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissLocationPrompt}
+                  aria-label="Dismiss class prompt"
+                  className="p-1.5 text-muted hover:text-ink rounded"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'dashboard' && (
             <DashboardView
               studentName={workspace.profile.name}
@@ -1106,7 +1798,9 @@ function AttendWiseShell() {
               upcomingHolidays={upcomingHolidays}
               upcomingProductivity={upcomingProductivity}
               notifications={notifications}
-              locationPromptSession={locationPromptSession}
+              locationPrompt={locationPrompt}
+              locationTrackingStatus={locationTrackingStatus}
+              onDismissLocationPrompt={handleDismissLocationPrompt}
               locationEnabled={workspace.profile.locationSettings.enabled}
               onCheckCampusProximity={handleCheckCampusProximity}
               onMarkAttendance={handleMarkAttendance}
@@ -1133,39 +1827,60 @@ function AttendWiseShell() {
               semesterEndDate={workspace.profile.semesterEndDate}
               onMarkAttendance={(sess, status) => handleMarkAttendance(sess, status)}
               onAddExtraClass={async (payload) => {
-                await apiRequest('/api/attendance', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await upsertFirestoreAttendanceRecord(
+                    user.uid,
+                    payload,
+                    workspace.attendanceRecords
+                  );
+                } else {
+                  await apiRequest('/api/attendance', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onCreateAcademicEvent={async (payload) => {
-                await apiRequest('/api/calendar-events', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await createFirestoreAcademicEvent(user.uid, payload);
+                } else {
+                  await apiRequest('/api/calendar-events', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onImportAcademicEvents={async (events) => {
-                await apiRequest('/api/calendar-events/batch', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify({ events }),
-                });
+                if (useFirestore && user) {
+                  await batchCreateFirestoreAcademicEvents(user.uid, events);
+                } else {
+                  await apiRequest('/api/calendar-events/batch', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify({ events }),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onDeleteAcademicEvent={async (id) => {
-                await apiRequest(`/api/calendar-events/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestoreAcademicEvent(user.uid, id);
+                } else {
+                  await apiRequest(`/api/calendar-events/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
               onCreateProductivity={async (payload) => {
-                await apiRequest('/api/productivity', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                await createProductivityItem(payload);
                 await fetchWorkspace();
               }}
               onDeleteProductivity={async (id) => {
-                await apiRequest(`/api/productivity/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestoreProductivityEvent(user.uid, id);
+                } else {
+                  await apiRequest(`/api/productivity/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
             />
@@ -1179,43 +1894,75 @@ function AttendWiseShell() {
               attendanceRecords={workspace.attendanceRecords}
               todayDate={todayDate}
               onCreateSubject={async (payload) => {
-                await apiRequest('/api/subjects', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await createFirestoreSubject(user.uid, payload);
+                } else {
+                  await apiRequest('/api/subjects', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onUpdateSubject={async (id, payload) => {
-                await apiRequest(`/api/subjects/${id}`, getToken, {
-                  method: 'PUT',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await updateFirestoreSubject(user.uid, id, payload);
+                } else {
+                  await apiRequest(`/api/subjects/${id}`, getToken, {
+                    method: 'PUT',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onDeleteSubject={async (id) => {
-                await apiRequest(`/api/subjects/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestoreSubject(user.uid, id);
+                } else {
+                  await apiRequest(`/api/subjects/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
               onAddSlot={async (payload) => {
-                await apiRequest('/api/timetable', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await createFirestoreTimetableSlot(user.uid, payload);
+                } else {
+                  await apiRequest('/api/timetable', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onDeleteSlot={async (id) => {
-                await apiRequest(`/api/timetable/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestoreTimetableSlot(user.uid, id);
+                } else {
+                  await apiRequest(`/api/timetable/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
               onLogAttendance={async (payload) => {
-                await apiRequest('/api/attendance', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await upsertFirestoreAttendanceRecord(
+                    user.uid,
+                    payload,
+                    workspace.attendanceRecords
+                  );
+                } else {
+                  await apiRequest('/api/attendance', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onDeleteRecord={async (id) => {
-                await apiRequest(`/api/attendance/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestoreAttendanceRecord(user.uid, id);
+                } else {
+                  await apiRequest(`/api/attendance/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
             />
@@ -1227,35 +1974,55 @@ function AttendWiseShell() {
               forecasts={forecasts}
               plannedAbsences={workspace.plannedAbsences}
               onSavePlannedAbsence={async (payload) => {
-                await apiRequest('/api/planned-absences', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                if (useFirestore && user) {
+                  await createFirestorePlannedAbsence(user.uid, payload);
+                } else {
+                  await apiRequest('/api/planned-absences', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onSavePlannedAbsencesBatch={async (entries) => {
-                await apiRequest('/api/planned-absences/batch', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify({ entries }),
-                });
+                if (useFirestore && user) {
+                  await batchCreateFirestorePlannedAbsences(user.uid, entries);
+                } else {
+                  await apiRequest('/api/planned-absences/batch', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify({ entries }),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onCancelPlannedAbsence={async (id) => {
-                await apiRequest(`/api/planned-absences/${id}`, getToken, {
-                  method: 'PATCH',
-                  body: JSON.stringify({ status: 'cancelled' }),
-                });
+                if (useFirestore && user) {
+                  await updateFirestorePlannedAbsence(user.uid, id, { status: 'cancelled' });
+                } else {
+                  await apiRequest(`/api/planned-absences/${id}`, getToken, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'cancelled' }),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onReactivatePlannedAbsence={async (id) => {
-                await apiRequest(`/api/planned-absences/${id}`, getToken, {
-                  method: 'PATCH',
-                  body: JSON.stringify({ status: 'active' }),
-                });
+                if (useFirestore && user) {
+                  await updateFirestorePlannedAbsence(user.uid, id, { status: 'active' });
+                } else {
+                  await apiRequest(`/api/planned-absences/${id}`, getToken, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'active' }),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onDeletePlannedAbsence={async (id) => {
-                await apiRequest(`/api/planned-absences/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestorePlannedAbsence(user.uid, id);
+                } else {
+                  await apiRequest(`/api/planned-absences/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
             />
@@ -1287,14 +2054,83 @@ function AttendWiseShell() {
                     notes: string;
                     productivityId?: number;
                   }>;
+                  clientMutations?: AgentClientMutation[];
                 }>('/api/productivity/agent', getToken, {
                   method: 'POST',
-                  body: JSON.stringify(payload),
+                  body: JSON.stringify({
+                    ...payload,
+                    ...(useFirestore
+                      ? {
+                          workspaceSnapshot: {
+                            profile: workspace.profile,
+                            subjects: workspace.subjects,
+                            timetableSlots: workspace.timetableSlots,
+                            academicEvents: workspace.academicEvents,
+                            attendanceRecords: workspace.attendanceRecords,
+                            plannedAbsences: workspace.plannedAbsences,
+                            productivityEvents: workspace.productivityEvents,
+                          },
+                        }
+                      : {}),
+                  }),
                 });
-                if (res.executedActions && res.executedActions.length > 0) {
+
+                const finalPendingSyncs = [...(res.pendingCalendarSyncs || [])];
+                let mutated = Boolean(res.executedActions && res.executedActions.length > 0);
+
+                if (useFirestore && user && res.clientMutations && res.clientMutations.length > 0) {
+                  for (const m of res.clientMutations) {
+                    if (m.type === 'create_productivity_block' && m.payload) {
+                      const created = await createFirestoreProductivityEvent(
+                        user.uid,
+                        m.payload as Omit<ProductivityEvent, 'id' | 'userId'>
+                      );
+                      if (m.syncToGoogleCalendar) {
+                        finalPendingSyncs.push({
+                          title: created.title,
+                          date: created.date,
+                          startTime: created.startTime,
+                          endTime: created.endTime,
+                          notes: created.notes,
+                          productivityId: created.id,
+                        });
+                      }
+                      mutated = true;
+                    } else if (m.type === 'create_planned_absence' && m.payload) {
+                      await createFirestorePlannedAbsence(
+                        user.uid,
+                        m.payload as {
+                          date: string;
+                          subjectId: number | null;
+                          slotId: number | null;
+                          reason?: string;
+                          status?: string;
+                        }
+                      );
+                      mutated = true;
+                    } else if (
+                      m.type === 'update_subject_credits' &&
+                      m.subjectId &&
+                      m.credits
+                    ) {
+                      await updateFirestoreSubject(user.uid, m.subjectId, {
+                        credits: m.credits,
+                      });
+                      mutated = true;
+                    }
+                  }
+                }
+
+                if (mutated) {
                   await fetchWorkspace();
                 }
-                return res;
+
+                return {
+                  reply: res.reply,
+                  executedActions: res.executedActions || [],
+                  blockedActions: res.blockedActions || [],
+                  pendingCalendarSyncs: finalPendingSyncs,
+                };
               }}
               onSearchLiveEvents={async (payload) => {
                 return apiRequest('/api/productivity/search-events', getToken, {
@@ -1303,34 +2139,41 @@ function AttendWiseShell() {
                 });
               }}
               onMarkSafeLeave={async (targetDate, reason) => {
-                await apiRequest('/api/planned-absences', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify({
+                if (useFirestore && user) {
+                  await createFirestorePlannedAbsence(user.uid, {
                     date: targetDate,
                     subjectId: null,
                     slotId: null,
                     reason,
-                  }),
-                });
+                  });
+                } else {
+                  await apiRequest('/api/planned-absences', getToken, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      date: targetDate,
+                      subjectId: null,
+                      slotId: null,
+                      reason,
+                    }),
+                  });
+                }
                 await fetchWorkspace();
               }}
               onCreateProductivity={async (payload) => {
-                const created = await apiRequest<ProductivityEvent>('/api/productivity', getToken, {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
+                const created = await createProductivityItem(payload);
                 await fetchWorkspace();
                 return created;
               }}
               onToggleComplete={async (ev) => {
-                await apiRequest(`/api/productivity/${ev.id}`, getToken, {
-                  method: 'PUT',
-                  body: JSON.stringify({ completed: !ev.completed }),
-                });
+                await saveProductivityUpdate(ev.id, { completed: !ev.completed });
                 await fetchWorkspace();
               }}
               onDeleteProductivity={async (id) => {
-                await apiRequest(`/api/productivity/${id}`, getToken, { method: 'DELETE' });
+                if (useFirestore && user) {
+                  await deleteFirestoreProductivityEvent(user.uid, id);
+                } else {
+                  await apiRequest(`/api/productivity/${id}`, getToken, { method: 'DELETE' });
+                }
                 await fetchWorkspace();
               }}
             />
@@ -1445,8 +2288,10 @@ function AttendWiseShell() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AttendWiseShell />
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AttendWiseShell />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

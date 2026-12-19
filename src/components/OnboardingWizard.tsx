@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Home, Loader2, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/apiClient.ts';
+import { completeFirestoreOnboarding } from '../lib/firestoreWorkspace.ts';
 import { getLocalTodayISO, addDays, inferSubjectCredits } from '../lib/attendanceEngine.ts';
 import {
   AcademicEvent,
@@ -71,7 +72,7 @@ export function OnboardingWizard({
   onReturnToLanding,
   onComplete,
 }: Props) {
-  const { getToken } = useAuth();
+  const { user, isDemoUser, getToken } = useAuth();
   const today = getLocalTodayISO();
   const [step, setStep] = useState<number>(1);
   const [saving, setSaving] = useState(false);
@@ -333,68 +334,79 @@ export function OnboardingWizard({
         ? Math.min(100, Math.max(1, defaultMinAttendance))
         : 75;
 
+    const onboardingPayload = {
+      profile: {
+        name: name.trim(),
+        collegeName: collegeName.trim(),
+        department: department.trim(),
+        semester: semester.trim(),
+        section: section.trim(),
+        defaultMinAttendance: safeDefaultMin,
+        workingDays: effectiveWorkingDays,
+        semesterStartDate,
+        semesterEndDate,
+      },
+      subjects: finalSubjects.map((s) => {
+        const trimmedMin = s.minAttendance.trim();
+        const parsedMin = Number(trimmedMin);
+        const conductedOffset = Number.isFinite(s.conductedOffset)
+          ? Math.max(0, Math.floor(s.conductedOffset))
+          : 0;
+        const attendedOffset = Number.isFinite(s.attendedOffset)
+          ? Math.min(conductedOffset, Math.max(0, Math.floor(s.attendedOffset)))
+          : 0;
+        return {
+          name: s.name.trim(),
+          code: s.code.trim(),
+          instructor: s.instructor.trim(),
+          color: s.color,
+          credits: Math.min(10, Math.max(1, Math.round(Number(s.credits) || 3))),
+          minAttendance:
+            trimmedMin === '' || !Number.isFinite(parsedMin)
+              ? null
+              : Math.min(100, Math.max(0, parsedMin)),
+          conductedOffset,
+          attendedOffset,
+        };
+      }),
+      timetableSlots: timetableRows
+        .filter((r) => r.subjectName.trim().length > 0)
+        .map((r) => ({
+          subjectName: r.subjectName.trim(),
+          dayOfWeek: r.dayOfWeek,
+          startTime: r.startTime,
+          endTime: r.endTime,
+          room: r.room.trim(),
+          sessionType: r.sessionType,
+        })),
+      academicEvents: calendarRows
+        .filter((ev) => ev.title.trim().length > 0 && ev.startDate)
+        .map((ev) => ({
+          title: ev.title.trim(),
+          eventType: ev.eventType,
+          startDate: ev.startDate,
+          endDate: ev.endDate || ev.startDate,
+          affectsAttendance: ev.affectsAttendance,
+          substituteDayOfWeek: ev.substituteDayOfWeek,
+          description: ev.description,
+        })),
+    };
+
     setSaving(true);
     try {
-      await apiRequest('/api/onboarding/complete', getToken, {
-        method: 'POST',
-        body: JSON.stringify({
-          profile: {
-            name: name.trim(),
-            collegeName: collegeName.trim(),
-            department: department.trim(),
-            semester: semester.trim(),
-            section: section.trim(),
-            defaultMinAttendance: safeDefaultMin,
-            workingDays: effectiveWorkingDays,
-            semesterStartDate,
-            semesterEndDate,
-          },
-          subjects: finalSubjects.map((s) => {
-            const trimmedMin = s.minAttendance.trim();
-            const parsedMin = Number(trimmedMin);
-            const conductedOffset = Number.isFinite(s.conductedOffset)
-              ? Math.max(0, Math.floor(s.conductedOffset))
-              : 0;
-            const attendedOffset = Number.isFinite(s.attendedOffset)
-              ? Math.min(conductedOffset, Math.max(0, Math.floor(s.attendedOffset)))
-              : 0;
-            return {
-              name: s.name.trim(),
-              code: s.code.trim(),
-              instructor: s.instructor.trim(),
-              color: s.color,
-              credits: Math.min(10, Math.max(1, Math.round(Number(s.credits) || 3))),
-              minAttendance:
-                trimmedMin === '' || !Number.isFinite(parsedMin)
-                  ? null
-                  : Math.min(100, Math.max(0, parsedMin)),
-              conductedOffset,
-              attendedOffset,
-            };
-          }),
-          timetableSlots: timetableRows
-            .filter((r) => r.subjectName.trim().length > 0)
-            .map((r) => ({
-              subjectName: r.subjectName.trim(),
-              dayOfWeek: r.dayOfWeek,
-              startTime: r.startTime,
-              endTime: r.endTime,
-              room: r.room.trim(),
-              sessionType: r.sessionType,
-            })),
-          academicEvents: calendarRows
-            .filter((ev) => ev.title.trim().length > 0 && ev.startDate)
-            .map((ev) => ({
-              title: ev.title.trim(),
-              eventType: ev.eventType,
-              startDate: ev.startDate,
-              endDate: ev.endDate || ev.startDate,
-              affectsAttendance: ev.affectsAttendance,
-              substituteDayOfWeek: ev.substituteDayOfWeek,
-              description: ev.description,
-            })),
-        }),
-      });
+      if (!isDemoUser && user) {
+        await completeFirestoreOnboarding(
+          user.uid,
+          user.email || '',
+          user.displayName || name.trim(),
+          onboardingPayload
+        );
+      } else {
+        await apiRequest('/api/onboarding/complete', getToken, {
+          method: 'POST',
+          body: JSON.stringify(onboardingPayload),
+        });
+      }
       await onComplete();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save setup.');

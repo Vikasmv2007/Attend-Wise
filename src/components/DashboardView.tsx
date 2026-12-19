@@ -15,6 +15,7 @@ import {
   ProductivityEvent,
   SubjectForecast,
 } from '../types/attendwise.ts';
+import { LocationPromptState } from '../lib/geolocation.ts';
 import { formatPct, RiskLabel } from './StatusText.tsx';
 
 interface Props {
@@ -40,7 +41,9 @@ interface Props {
   upcomingHolidays: AcademicEvent[];
   upcomingProductivity: ProductivityEvent[];
   notifications: GeneratedNotification[];
-  locationPromptSession: CalendarSessionInstance | null;
+  locationPrompt: LocationPromptState | null;
+  locationTrackingStatus?: string | null;
+  onDismissLocationPrompt?: () => void;
   onMarkAttendance: (
     session: CalendarSessionInstance,
     status: 'attended' | 'missed' | 'cancelled',
@@ -62,7 +65,9 @@ export function DashboardView({
   upcomingHolidays,
   upcomingProductivity,
   notifications,
-  locationPromptSession,
+  locationPrompt,
+  locationTrackingStatus,
+  onDismissLocationPrompt,
   onMarkAttendance,
   onNavigate,
   onCheckCampusProximity,
@@ -175,46 +180,83 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Location-Assisted Confirmation Banner */}
-      {locationPromptSession && (
-        <div className="bg-accent-soft border border-accent/30 rounded-md p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      {/* Live Class-Time Location Confirmation Banner */}
+      {locationPrompt && (
+        <div
+          className={`rounded-md p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border ${
+            locationPrompt.status === 'on_campus'
+              ? 'bg-safe-soft border-safe/40'
+              : locationPrompt.status === 'away_from_campus'
+              ? 'bg-warn-soft border-warn/40'
+              : 'bg-accent-soft border-accent/30'
+          }`}
+        >
           <div className="flex items-start gap-3">
-            <MapPin className="w-5 h-5 text-accent mt-0.5 shrink-0" />
+            <MapPin
+              className={`w-5 h-5 mt-0.5 shrink-0 ${
+                locationPrompt.status === 'on_campus'
+                  ? 'text-safe'
+                  : locationPrompt.status === 'away_from_campus'
+                  ? 'text-warn'
+                  : 'text-accent'
+              }`}
+            />
             <div>
               <h3 className="text-sm font-semibold text-ink font-display">
-                Confirm attendance from campus
+                {locationPrompt.status === 'on_campus'
+                  ? `You're in class range (${locationPrompt.distanceMeters ?? 0}m from ${locationPrompt.campusName})`
+                  : locationPrompt.status === 'away_from_campus'
+                  ? `Live class active — ${locationPrompt.distanceMeters ?? '?'}m away from ${locationPrompt.campusName}`
+                  : 'Live class active now — confirm attendance'}
               </h3>
               <p className="text-xs text-muted mt-0.5">
-                You are inside your campus area during{' '}
                 <span className="font-semibold text-ink">
-                  {locationPromptSession.subjectName}
+                  {locationPrompt.session.subjectName}
                 </span>{' '}
-                ({locationPromptSession.startTime}–{locationPromptSession.endTime}).
+                ({locationPrompt.session.startTime}–{locationPrompt.session.endTime}) ·{' '}
+                {locationPrompt.detail}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              disabled={busyKey === locationPromptSession.key}
+              disabled={busyKey === locationPrompt.session.key}
               onClick={() =>
-                handleMark(locationPromptSession, 'attended', 'location_assisted')
+                handleMark(locationPrompt.session, 'attended', 'location_assisted')
               }
               className="px-3.5 py-2 text-xs font-semibold text-white bg-safe hover:opacity-90 rounded-md whitespace-nowrap transition-opacity duration-150"
             >
-              Mark attended
+              Mark Present
             </button>
             <button
               type="button"
-              disabled={busyKey === locationPromptSession.key}
+              disabled={busyKey === locationPrompt.session.key}
               onClick={() =>
-                handleMark(locationPromptSession, 'missed', 'location_assisted')
+                handleMark(locationPrompt.session, 'missed', 'location_assisted')
               }
-              className="px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md whitespace-nowrap transition-colors duration-150"
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-crit hover:opacity-90 rounded-md whitespace-nowrap transition-opacity duration-150"
             >
-              Not attending
+              Mark Absent
             </button>
+            {onDismissLocationPrompt && (
+              <button
+                type="button"
+                onClick={onDismissLocationPrompt}
+                aria-label="Dismiss class prompt"
+                className="p-1.5 text-muted hover:text-ink rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
+        </div>
+      )}
+
+      {locationEnabled && locationTrackingStatus && (
+        <div className="text-[11px] text-muted flex items-center gap-1.5 -mt-4">
+          <MapPin className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span>{locationTrackingStatus}</span>
         </div>
       )}
 
