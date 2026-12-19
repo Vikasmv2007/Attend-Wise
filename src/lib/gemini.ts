@@ -438,9 +438,18 @@ function getGroqApiKey(): string | null {
     process.env.GROQ,
     process.env.GROQ_KEY,
     process.env.groq_api_key,
+    process.env.Gorq,
+    process.env.GORQ,
+    process.env.gorq,
+    process.env.GORQ_API_KEY,
   ];
   for (const val of candidates) {
     if (val && val.trim() && val.trim() !== 'No key selected') {
+      return val.trim();
+    }
+  }
+  for (const [envKey, val] of Object.entries(process.env)) {
+    if (/^(groq|gorq)(_api)?(_key)?$/i.test(envKey) && val && val.trim() && val.trim() !== 'No key selected') {
       return val.trim();
     }
   }

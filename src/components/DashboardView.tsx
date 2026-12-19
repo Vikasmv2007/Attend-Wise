@@ -200,25 +200,24 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Layered Soft 3D Colorful Metric Tiles */}
+      {/* DirectSync Executive KPI Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-5">
-        {/* Dominant visual anchor */}
+        {/* Dominant visual anchor: Electric Royal Blue (#0E29DE) */}
         <div className="lg:col-span-4 aw-tile-cobalt p-5 sm:p-6 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-accent">Overall attendance</div>
-            <div className="mt-1.5 text-3xl sm:text-[36px] font-bold font-mono tabular-nums tracking-tight text-ink leading-none">
+            <div className="text-xs font-medium text-muted">Overall attendance</div>
+            <div className="mt-2 text-3xl sm:text-[38px] font-bold font-mono tabular-nums tracking-tight text-ink leading-none">
               {formatPct(overallSummary.overallPercentage)}
             </div>
-            <div className={`mt-2.5 inline-flex items-center gap-1.5 text-xs font-bold ${statusColorClass}`}>
-              <span className="w-2 h-2 rounded-full bg-current" />
+            <div className={`mt-2.5 text-xs font-semibold ${statusColorClass}`}>
               {statusText}
             </div>
           </div>
           <svg
-            width="76"
-            height="76"
+            width="80"
+            height="80"
             viewBox="0 0 68 68"
-            className="shrink-0 drop-shadow-sm"
+            className="shrink-0"
             aria-hidden="true"
           >
             <circle
@@ -226,8 +225,8 @@ export function DashboardView({
               cy="34"
               r={radius}
               fill="none"
-              className="stroke-surface"
-              strokeWidth="6.5"
+              className="stroke-subtle"
+              strokeWidth="6"
             />
             <circle
               cx="34"
@@ -235,7 +234,7 @@ export function DashboardView({
               r={radius}
               fill="none"
               className={ringStrokeClass}
-              strokeWidth="6.5"
+              strokeWidth="6"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={
@@ -246,6 +245,7 @@ export function DashboardView({
               transform="rotate(-90 34 34)"
               style={{
                 transition: 'stroke-dashoffset 280ms cubic-bezier(0.16, 1, 0.3, 1)',
+                filter: 'drop-shadow(0 0 6px color-mix(in srgb, currentColor 35%, transparent))',
               }}
             />
           </svg>
@@ -253,23 +253,23 @@ export function DashboardView({
 
         <div className="lg:col-span-3 aw-tile-emerald p-5 sm:p-6 flex flex-col justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-safe">Attended and missed</div>
-            <div className="mt-1.5 flex items-baseline gap-2 font-mono tabular-nums">
+            <div className="text-xs font-medium text-muted">Attended and missed</div>
+            <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
               <span className="text-2xl sm:text-3xl font-bold text-ink leading-none">
                 {overallSummary.totalAttended}
               </span>
-              <span className="text-xs text-muted font-medium">
-                of {overallSummary.totalConducted} ({overallSummary.totalMissed} missed)
+              <span className="text-xs text-muted">
+                of {overallSummary.totalConducted} · {overallSummary.totalMissed} missed
               </span>
             </div>
           </div>
           <div className="space-y-1.5">
-            <div className="h-2.5 aw-inset-track rounded-full overflow-hidden">
+            <div className="h-2 aw-inset-track rounded-full overflow-hidden">
               <div
                 className="h-full rounded-full"
                 style={{
                   width: `${attendedRatio}%`,
-                  background: 'linear-gradient(90deg, #10b981 0%, #2563eb 100%)',
+                  background: 'linear-gradient(90deg, #0e29de 0%, #10b981 100%)',
                 }}
               />
             </div>
@@ -281,32 +281,28 @@ export function DashboardView({
 
         <div className="lg:col-span-3 aw-tile-amber p-5 sm:p-6 flex flex-col justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-warn">Courses on track</div>
-            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-ink leading-none">
+            <div className="text-xs font-medium text-muted">Courses on track</div>
+            <div className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-ink leading-none">
               {overallSummary.safeCount} of {forecasts.length}
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums font-bold">
-            <span className="px-2 py-0.5 rounded-full bg-safe-soft text-safe border border-safe/25">
-              {overallSummary.safeCount} safe
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-warn-soft text-warn border border-warn/25">
-              {overallSummary.warningCount} near
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-crit-soft text-crit border border-crit/25">
-              {overallSummary.criticalCount} below
-            </span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums font-medium">
+            <span className="text-safe">{overallSummary.safeCount} safe</span>
+            <span aria-hidden="true" className="text-muted">·</span>
+            <span className="text-warn">{overallSummary.warningCount} near</span>
+            <span aria-hidden="true" className="text-muted">·</span>
+            <span className="text-crit">{overallSummary.criticalCount} below</span>
           </div>
         </div>
 
         <div className="lg:col-span-2 aw-tile-coral p-5 sm:p-6 flex flex-col justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-crit">Planned leave</div>
-            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-ink leading-none">
+            <div className="text-xs font-medium text-muted">Planned leave</div>
+            <div className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-ink leading-none">
               {overallSummary.totalPlannedAbsences}
             </div>
           </div>
-          <div className="text-xs text-muted font-mono tabular-nums font-medium">
+          <div className="text-xs font-mono tabular-nums font-medium text-bronze">
             {overallSummary.projectedOverallPercentage !== null
               ? `Proj. ${overallSummary.projectedOverallPercentage.toFixed(1)}%`
               : `${upcomingHolidays.length} breaks ahead`}
@@ -369,8 +365,8 @@ export function DashboardView({
                           {sess.room && <span>{sess.room}</span>}
                           <span className="font-sans capitalize">{sess.sessionType}</span>
                           {sess.isPlannedAbsent && (
-                            <span className="px-1.5 py-0.5 rounded-full bg-warn-soft text-warn font-sans font-semibold text-[11px]">
-                              Planned absence
+                            <span className="text-warn font-sans font-semibold text-[11px]">
+                              · Planned absence
                             </span>
                           )}
                         </div>
@@ -543,7 +539,7 @@ export function DashboardView({
           <section className="aw-card-3d p-5 space-y-3">
             <div className="flex items-end justify-between border-b border-rule pb-2.5">
               <h2 className="text-base font-bold text-ink font-display">Alerts</h2>
-              <span className="text-[11px] font-mono tabular-nums font-semibold px-2 py-0.5 rounded-full bg-crit-soft text-crit">
+              <span className="text-xs font-mono tabular-nums font-medium text-warn">
                 {notifications.length} active
               </span>
             </div>

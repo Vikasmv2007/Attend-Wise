@@ -9,7 +9,7 @@ import {
 import { formatPct, RiskLabel } from './StatusText.tsx';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const PALETTE = ['#2563EB', '#0D9488', '#7C3AED', '#D97706', '#E11D48', '#059669'];
+const PALETTE = ['#0E29DE', '#FCA709', '#10B981', '#F43F5E', '#8B5CF6', '#855E3D'];
 
 interface Props {
   defaultMinAttendance: number;

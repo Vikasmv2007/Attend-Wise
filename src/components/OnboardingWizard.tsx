@@ -31,14 +31,14 @@ interface DraftSubject {
 }
 
 const SUBJECT_PALETTE = [
-  '#2563EB',
-  '#0D9488',
-  '#7C3AED',
-  '#D97706',
-  '#E11D48',
-  '#059669',
-  '#4F46E5',
-  '#0284C7',
+  '#0E29DE',
+  '#FCA709',
+  '#10B981',
+  '#F43F5E',
+  '#8B5CF6',
+  '#855E3D',
+  '#4C6BFF',
+  '#0EA5E9',
 ];
 
 const WEEKDAYS = [

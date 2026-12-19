@@ -156,10 +156,10 @@ export function AnalyticsView({
               </div>
               <div className="flex items-center gap-3 text-[11px] text-muted shrink-0">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-ink/75" /> Current
+                  <span className="w-2.5 h-2.5 rounded-xs bg-warn/85" /> Current
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-accent" /> Projected
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#0e29de]" /> Projected
                 </span>
               </div>
             </div>
@@ -179,16 +179,19 @@ export function AnalyticsView({
                       </span>
                     </div>
                     <div className="space-y-1">
-                      <div className="h-2 bg-subtle rounded-xs overflow-hidden">
+                      <div className="h-2 bg-subtle rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-ink/75 rounded-xs"
+                          className="h-full bg-warn/85 rounded-full transition-all duration-300"
                           style={{ width: `${Math.min(100, actual)}%` }}
                         />
                       </div>
-                      <div className="h-2 bg-subtle rounded-xs overflow-hidden">
+                      <div className="h-2 bg-subtle rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-accent rounded-xs"
-                          style={{ width: `${Math.min(100, proj)}%` }}
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${Math.min(100, proj)}%`,
+                            background: 'linear-gradient(90deg, #0e29de 0%, #4c6bff 100%)',
+                          }}
                         />
                       </div>
                     </div>
@@ -222,8 +225,9 @@ export function AnalyticsView({
                 >
                   <defs>
                     <linearGradient id="attendwiseInkArea" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" style={{ stopColor: 'var(--aw-accent)', stopOpacity: 0.18 }} />
-                      <stop offset="100%" style={{ stopColor: 'var(--aw-accent)', stopOpacity: 0.01 }} />
+                      <stop offset="0%" style={{ stopColor: '#0e29de', stopOpacity: 0.42 }} />
+                      <stop offset="65%" style={{ stopColor: '#4c6bff', stopOpacity: 0.14 }} />
+                      <stop offset="100%" style={{ stopColor: '#0e29de', stopOpacity: 0.0 }} />
                     </linearGradient>
                   </defs>
 
@@ -238,7 +242,7 @@ export function AnalyticsView({
                           x2={svgWidth - 10}
                           y2={y}
                           style={{
-                            stroke: isTarget ? 'var(--aw-crit)' : 'var(--aw-rule)',
+                            stroke: isTarget ? 'var(--aw-warn)' : 'var(--aw-rule)',
                           }}
                           strokeDasharray={isTarget ? '4 4' : undefined}
                         />
@@ -247,7 +251,7 @@ export function AnalyticsView({
                           y={y + 4}
                           fontSize="10"
                           style={{
-                            fill: isTarget ? 'var(--aw-crit)' : 'var(--aw-muted)',
+                            fill: isTarget ? 'var(--aw-warn)' : 'var(--aw-muted)',
                             fontFamily: 'IBM Plex Mono, monospace',
                           }}
                         >

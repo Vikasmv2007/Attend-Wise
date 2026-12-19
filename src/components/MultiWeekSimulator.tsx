@@ -698,14 +698,14 @@ export function MultiWeekSimulator({
               className="h-full"
               style={{
                 width: `${targetPct}%`,
-                background: 'linear-gradient(90deg, #059669 0%, #2563eb 100%)',
+                background: 'linear-gradient(90deg, #0e29de 0%, #4c6bff 100%)',
               }}
             />
             <div
               className="h-full"
               style={{
                 width: `${Math.max(0, 100 - targetPct)}%`,
-                background: 'linear-gradient(90deg, #f59e0b 0%, #fb7185 100%)',
+                background: 'linear-gradient(90deg, #fca709 0%, #855e3d 100%)',
               }}
             />
           </div>

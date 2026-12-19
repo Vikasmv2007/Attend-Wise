@@ -318,10 +318,9 @@ function AttendWiseShell() {
             <div className="max-w-6xl w-full mx-auto px-6 py-14 lg:py-20">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-stretch aw-reveal">
                 <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-                  <div className="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-full text-xs font-semibold text-accent bg-accent-soft border border-accent/25 shadow-xs">
-                    <span className="w-2 h-2 rounded-full bg-safe" />
-                    Smart semester forecasting
-                  </div>
+                  <p className="text-xs font-semibold tracking-wide text-warn">
+                    Smart semester forecasting · Live attendance ledger
+                  </p>
 
                   <h1 className="font-display text-[clamp(2.35rem,4.1vw,3.65rem)] font-bold text-ink tracking-[-0.025em] leading-[1.06] text-balance">
                     Know how many classes you can skip before the semester catches up.
@@ -393,7 +392,7 @@ function AttendWiseShell() {
                         className="h-full rounded-full"
                         style={{
                           width: '80%',
-                          background: 'linear-gradient(90deg, #2563eb 0%, #10b981 100%)',
+                          background: 'linear-gradient(90deg, #0e29de 0%, #4c6bff 60%, #fca709 100%)',
                         }}
                       />
                       <div
@@ -425,7 +424,7 @@ function AttendWiseShell() {
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <div id="imports" className="aw-tile-cobalt p-6 space-y-3">
-                <div className="w-10 h-10 rounded-xl bg-accent text-white flex items-center justify-center shadow-sm">
+                <div className="w-10 h-10 rounded-xl bg-[#0e29de] text-[#fefefe] flex items-center justify-center shadow-[0_8px_20px_-6px_rgba(14,41,222,0.7)]">
                   <Calendar className="w-5 h-5" />
                 </div>
                 <h3 className="text-lg font-bold font-display text-ink">
@@ -455,7 +454,7 @@ function AttendWiseShell() {
               </div>
 
               <div id="planner" className="aw-tile-amber p-6 space-y-3">
-                <div className="w-10 h-10 rounded-xl bg-warn text-white flex items-center justify-center shadow-sm">
+                <div className="w-10 h-10 rounded-xl bg-[#fca709] text-[#020203] flex items-center justify-center shadow-[0_8px_20px_-6px_rgba(252,167,9,0.55)]">
                   <Rocket className="w-5 h-5" />
                 </div>
                 <h3 className="text-lg font-bold font-display text-ink">
@@ -547,14 +546,14 @@ function AttendWiseShell() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink flex">
-      {/* Desktop Tactile 3D Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-surface/90 backdrop-blur-xl border-r border-rule shrink-0 sticky top-0 h-screen shadow-[4px_0_24px_-12px_rgba(37,99,235,0.12)]">
-        <div className="px-5 h-16 border-b border-rule flex items-center gap-2.5">
-          <span className="w-8 h-8 rounded-[10px] flex items-center justify-center aw-btn-3d shrink-0 pointer-events-none">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      {/* Desktop DirectSync Obsidian Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 aw-sidebar-surface shrink-0 sticky top-0 h-screen">
+        <div className="px-5 h-16 border-b border-rule flex items-center gap-3">
+          <span className="w-9 h-9 rounded-xl flex items-center justify-center aw-btn-3d shrink-0 pointer-events-none">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M5.5 7.5H18.5M5.5 12H12.5M5.5 16.5H9.5M14 15.5L16.25 17.75L19.5 13"
-                stroke="#ffffff"
+                stroke="#fefefe"
                 strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -566,7 +565,7 @@ function AttendWiseShell() {
           </span>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
+        <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -578,12 +577,12 @@ function AttendWiseShell() {
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] transition-all duration-150 whitespace-nowrap ${
                   active
                     ? 'aw-btn-3d font-semibold'
-                    : 'text-muted font-medium hover:bg-subtle hover:text-ink hover:translate-x-0.5'
+                    : 'text-muted font-medium hover:bg-subtle hover:text-ink'
                 }`}
               >
                 <Icon
                   className={`w-4 h-4 shrink-0 ${
-                    active ? 'text-white' : 'text-muted'
+                    active ? 'text-[#fefefe]' : 'text-muted'
                   }`}
                 />
                 <span>{item.label}</span>
@@ -593,12 +592,12 @@ function AttendWiseShell() {
         </nav>
 
         <div className="p-4 border-t border-rule space-y-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-accent-soft border border-accent/25 text-accent font-display font-bold text-sm flex items-center justify-center shrink-0 shadow-xs">
+          <div className="flex items-center gap-3 min-w-0 px-1">
+            <div className="w-9 h-9 rounded-xl bg-accent-soft border border-accent/30 text-accent font-display font-bold text-sm flex items-center justify-center shrink-0">
               {displayInitial}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-ink truncate">
+              <div className="text-xs font-semibold text-ink truncate">
                 {workspace.profile.name || user.displayName || 'Student'}
               </div>
               <div className="text-[11px] text-muted truncate">{user.email}</div>
@@ -607,7 +606,7 @@ function AttendWiseShell() {
           <button
             type="button"
             onClick={logout}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-muted hover:text-crit hover:bg-crit-soft rounded-xl transition-colors duration-150 whitespace-nowrap"
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-muted hover:text-crit hover:bg-crit-soft rounded-xl transition-colors duration-150 whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign out
@@ -675,7 +674,7 @@ function AttendWiseShell() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 lg:h-16 bg-surface/80 backdrop-blur-xl border-b border-rule px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="h-14 lg:h-16 bg-canvas/85 backdrop-blur-xl border-b border-rule px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -700,7 +699,7 @@ function AttendWiseShell() {
             >
               <Bell className="w-4 h-4 text-accent" />
               {notifications.length > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 text-[10px] font-mono font-bold text-white bg-crit rounded-full px-1.5 py-0.5 leading-none shadow-sm">
+                <span className="absolute -top-1.5 -right-1.5 text-[10px] font-mono font-bold text-[#020203] bg-[#fca709] rounded-full px-1.5 py-0.5 leading-none shadow-sm">
                   {notifications.length}
                 </span>
               )}
