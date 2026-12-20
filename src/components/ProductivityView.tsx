@@ -152,6 +152,7 @@ interface Props {
   emailAnalysis: EmailSyncAnalysisPayload | null;
   emailError: string | null;
   onScanEmails: () => Promise<void>;
+  onAnalyzeManualEmails: (rawText: string, sourceLabel?: string) => Promise<void>;
   onApplyEmailFixes: (fixes: ProposedScheduleFixItem[], syncToCalendar: boolean) => Promise<void>;
   onDismissEmailFix: (fixId: string) => void;
   onConnectGoogleCalendar: () => Promise<void>;
@@ -218,6 +219,7 @@ export function ProductivityView({
   emailAnalysis,
   emailError,
   onScanEmails,
+  onAnalyzeManualEmails,
   onApplyEmailFixes,
   onDismissEmailFix,
   onConnectGoogleCalendar,
@@ -242,10 +244,12 @@ export function ProductivityView({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Email fix review checklist state
+  // Email fix review checklist + OAuth-free paste/upload fallback state
   const [uncheckedFixIds, setUncheckedFixIds] = useState<Set<string>>(() => new Set());
   const [alsoSyncEmailFixesToGcal, setAlsoSyncEmailFixesToGcal] = useState(false);
   const [applyingFixes, setApplyingFixes] = useState(false);
+  const [showManualEmailBox, setShowManualEmailBox] = useState(false);
+  const [manualEmailText, setManualEmailText] = useState('');
 
   // Track which event links were opened without auto-marking Going
   const [openedApplyKeys, setOpenedApplyKeys] = useState<Set<string>>(() => new Set());
@@ -682,27 +686,43 @@ export function ProductivityView({
       )}
 
       {calendarError && (
-        <div className="p-3.5 text-xs bg-warn-soft border border-warn/40 rounded-md space-y-2">
+        <div className="p-4 text-xs bg-warn-soft border border-warn/40 rounded-md space-y-2.5">
           <div className="font-semibold text-ink">
-            Google Workspace OAuth popup couldn&apos;t complete
+            Google blocked this Gmail (&ldquo;Error 403: access_denied&rdquo;)
           </div>
           <p className="text-muted leading-relaxed">{calendarError}</p>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <ul className="list-disc list-inside space-y-1 text-ink/90">
+            <li>
+              <strong>Live Gmail &amp; Calendar sync right now:</strong> Click <strong>Retry with Owner Gmail</strong> and select the Google account that owns this app (the managed project <span className="font-mono font-semibold">inlaid-cocoa-gdzmz</span> does not let you edit Test users directly).
+            </li>
+            <li>
+              <strong>Using another Gmail right now (no Google block):</strong> Use <strong>Paste / Upload Email</strong> to extract events &amp; fix your schedule, plus <strong>Download .ics</strong> / <strong>Open in GCal</strong> links for Calendar.
+            </li>
+          </ul>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
               onClick={onConnectGoogleCalendar}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold aw-btn-3d"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold aw-btn-3d"
             >
               <RefreshCw className="w-3 h-3" />
-              Try Another Gmail / Retry
+              Retry with Owner Gmail
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowManualEmailBox(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
+            >
+              <Mail className="w-3 h-3 text-accent" />
+              Paste / Upload Email (No OAuth)
             </button>
             <button
               type="button"
               onClick={handleExportIcs}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
             >
               <Download className="w-3 h-3" />
-              Download .ics for Google Calendar
+              Download .ics
             </button>
           </div>
         </div>
@@ -726,30 +746,88 @@ export function ProductivityView({
               Tracks your event confirmations, hackathon invites, interviews, deadlines, and cancellations in Gmail and fixes your schedule without risking 1-credit classes, labs, or 75% attendance.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={emailScanBusy}
-            onClick={() => void onScanEmails()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold aw-btn-3d shrink-0 disabled:opacity-50"
-          >
-            {emailScanBusy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Mail className="w-3.5 h-3.5" />
-            )}
-            {emailScanBusy
-              ? 'Scanning Gmail…'
-              : calendarConnected
-              ? 'Scan Emails & Propose Fixes'
-              : 'Connect Gmail & Scan Inbox'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowManualEmailBox((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium aw-btn-3d-secondary text-ink"
+            >
+              {showManualEmailBox ? 'Hide Paste Email' : 'Paste / Upload Email'}
+            </button>
+            <button
+              type="button"
+              disabled={emailScanBusy}
+              onClick={() => void onScanEmails()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+            >
+              {emailScanBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Mail className="w-3.5 h-3.5" />
+              )}
+              {emailScanBusy
+                ? 'Scanning…'
+                : calendarConnected
+                ? 'Scan Gmail & Propose Fixes'
+                : 'Connect Gmail & Scan Inbox'}
+            </button>
+          </div>
         </div>
+
+        {showManualEmailBox && (
+          <div className="p-3.5 rounded-md bg-subtle/70 border border-rule space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-ink">
+                Works on any Gmail without Google OAuth approval — paste email text or upload .eml / .txt
+              </span>
+              <label className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-surface border border-rule rounded cursor-pointer hover:bg-subtle">
+                <Upload className="w-3 h-3" />
+                Upload .eml / .txt
+                <input
+                  type="file"
+                  accept=".eml,.txt,message/rfc822,text/plain"
+                  className="hidden"
+                  onChange={async (ev) => {
+                    const file = ev.target.files?.[0];
+                    ev.target.value = '';
+                    if (!file) return;
+                    const text = await file.text();
+                    setManualEmailText(text.slice(0, 12000));
+                    await onAnalyzeManualEmails(text, file.name);
+                  }}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={4}
+              value={manualEmailText}
+              onChange={(ev) => setManualEmailText(ev.target.value)}
+              placeholder={'Paste one or more emails (separate multiple emails with ---)\nExample:\nSubject: Registration confirmed: BuildAI Hackathon 2026\nYour slot is confirmed for Dec 24, 2026 from 6:00 PM to 9:00 PM. Link: https://unstop.com/...'}
+              className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={emailScanBusy || !manualEmailText.trim()}
+                onClick={() => void onAnalyzeManualEmails(manualEmailText, 'Pasted Email')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+              >
+                {emailScanBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                Analyze Email &amp; Fix Schedule
+              </button>
+            </div>
+          </div>
+        )}
 
         {!emailAnalysis ? (
           <div className="p-3.5 rounded-md bg-subtle/60 border border-rule text-xs text-muted">
             {calendarConnected
-              ? 'Click "Scan Emails & Propose Fixes" to inspect your recent inbox for registrations, invites, deadlines, or cancellations and fix conflicting productivity tasks.'
-              : 'Connect Gmail & Calendar to let AttendWise read your recent registrations, invites, and cancellations and propose safe schedule updates for your approval.'}
+              ? 'Click "Scan Gmail & Propose Fixes" to inspect your recent inbox for registrations, invites, deadlines, or cancellations and fix conflicting productivity tasks.'
+              : 'Connect Gmail & Calendar to scan automatically — or click "Paste / Upload Email" right now to extract events and fix your schedule on any Gmail account while OAuth verification is pending.'}
           </div>
         ) : (
           <div className="space-y-4">

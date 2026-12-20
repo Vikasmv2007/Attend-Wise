@@ -70,7 +70,7 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
     message.toLowerCase().includes('verification') ||
     code === 'auth/oauth-credential-already-in-use'
   ) {
-    return `Google blocked ${contextLabel} because the OAuth app is currently in "Testing" mode and this Gmail account is not listed under Test Users. Use your owner/tester Google account, add this email under Google Cloud Console → OAuth consent screen → Test users (or click Publish App), or sign in with Email & Password.`;
+    return `Google blocked this Gmail account because the managed Google project is in Testing mode (you cannot edit its Test users list directly). Connect using your AI Studio owner Gmail account instead, or use Email & Password sign-in along with Paste / Upload Email and .ics / Open in GCal fallbacks.`;
   }
   if (code === 'auth/operation-not-allowed') {
     return 'Email & Password sign-in needs to be enabled in Firebase Console (Authentication → Sign-in method → Email/Password) by the project owner, or you can use Google Sign-In.';
@@ -102,9 +102,9 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     if (contextLabel === 'Google Calendar & Gmail connection') {
-      return 'Google Calendar & Gmail authorization did not finish. If Google showed "Access blocked: has not completed the Google verification process", select your project-owner Gmail (or add that Gmail under Google Cloud Console → OAuth consent screen → Test users) — or use Direct Google Calendar links / .ics export below.';
+      return 'Google Calendar & Gmail authorization did not finish. If Google showed "Access blocked: Error 403", pick your AI Studio owner Gmail account when retrying — or use Paste / Upload Email and .ics / Open in GCal links below (works on any Gmail).';
     }
-    return `${contextLabel} was cancelled before completion. Note: if Google showed "Access blocked: has not completed the Google verification process", add this Gmail under Google Cloud Console → OAuth consent screen → Test users (or use Email & Password).`;
+    return `${contextLabel} was cancelled before completion. If Google blocked that Gmail with Error 403, try your AI Studio owner Gmail account or sign in with Email & Password.`;
   }
   if (code === 'auth/network-request-failed') {
     return `Network error while contacting ${contextLabel}. Check your connection and try again.`;

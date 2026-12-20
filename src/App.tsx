@@ -96,7 +96,11 @@ import {
   listGoogleCalendarEvents,
   updateGoogleCalendarEvent,
 } from './lib/googleCalendar.ts';
-import { fetchRecentScheduleEmails, GmailAuthError } from './lib/gmail.ts';
+import {
+  fetchRecentScheduleEmails,
+  GmailAuthError,
+  parsePastedEmailsToItems,
+} from './lib/gmail.ts';
 
 type NavTab =
   | 'dashboard'
@@ -655,6 +659,58 @@ function AttendWiseShell() {
     useFirestore,
     clearGoogleCalendarToken,
   ]);
+
+  const handleAnalyzeManualEmails = useCallback(
+    async (rawText: string, sourceLabel?: string) => {
+      setEmailError(null);
+      const parsedItems = parsePastedEmailsToItems(rawText, sourceLabel);
+      if (parsedItems.length === 0) {
+        setEmailError('Paste an email message or upload an .eml/.txt file first.');
+        return;
+      }
+      setEmailScanBusy(true);
+      try {
+        const snap = workspaceRef.current;
+        const analysis = await apiRequest<EmailSyncAnalysisPayload>(
+          '/api/productivity/sync-emails',
+          getToken,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              emails: parsedItems,
+              referenceDate: todayDate,
+              ...(useFirestore && snap
+                ? {
+                    workspaceSnapshot: {
+                      profile: snap.profile,
+                      subjects: snap.subjects,
+                      timetableSlots: snap.timetableSlots,
+                      academicEvents: snap.academicEvents,
+                      attendanceRecords: snap.attendanceRecords,
+                      plannedAbsences: snap.plannedAbsences,
+                      productivityEvents: snap.productivityEvents,
+                    },
+                  }
+                : {}),
+            }),
+          }
+        );
+        setEmailAnalysis(analysis);
+        setLastEmailScanAt(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        );
+      } catch (err: unknown) {
+        setEmailError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to analyze pasted email content right now.'
+        );
+      } finally {
+        setEmailScanBusy(false);
+      }
+    },
+    [getToken, todayDate, useFirestore]
+  );
 
   const handleApplyEmailFixes = useCallback(
     async (selectedFixes: ProposedScheduleFixItem[], syncToCalendar: boolean) => {
@@ -2318,6 +2374,7 @@ function AttendWiseShell() {
               emailAnalysis={emailAnalysis}
               emailError={emailError}
               onScanEmails={handleScanEmails}
+              onAnalyzeManualEmails={handleAnalyzeManualEmails}
               onApplyEmailFixes={handleApplyEmailFixes}
               onDismissEmailFix={handleDismissEmailFix}
               onConnectGoogleCalendar={handleConnectGoogleCalendar}

@@ -244,3 +244,49 @@ export async function fetchRecentScheduleEmails(
 
   return results;
 }
+
+export function parsePastedEmailsToItems(rawText: string, sourceLabel = 'Pasted Email'): ScannedEmailItem[] {
+  const cleaned = (rawText || '').trim();
+  if (!cleaned) return [];
+
+  // Split multiple emails if separated by "---" or "=== "
+  const blocks = cleaned
+    .split(/\n\s*(?:-{3,}|={3,})\s*\n/)
+    .map((b) => b.trim())
+    .filter((b) => b.length > 0)
+    .slice(0, 15);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  return blocks.map((block, idx) => {
+    const subjectMatch = block.match(/^Subject:\s*(.+)$/im);
+    const fromMatch = block.match(/^From:\s*(.+)$/im);
+    const dateMatch = block.match(/^Date:\s*(.+)$/im);
+    const firstNonEmptyLine =
+      block
+        .split('\n')
+        .map((l) => l.trim())
+        .find((l) => l.length > 0 && !/^(from|to|date|cc|bcc):/i.test(l)) || sourceLabel;
+
+    const subject = (subjectMatch?.[1] || firstNonEmptyLine.replace(/^Subject:\s*/i, ''))
+      .trim()
+      .slice(0, 200);
+    const from = (fromMatch?.[1] || sourceLabel).trim().slice(0, 140);
+    const dateHeader = (dateMatch?.[1] || todayIso).trim().slice(0, 80);
+    const isoDate = formatEmailIsoDate(dateHeader);
+    const normalized = block.replace(/\s+/g, ' ').trim();
+    const links = extractUrls(block);
+
+    return {
+      id: `manual-${Date.now()}-${idx}`,
+      threadId: `manual-thread-${Date.now()}-${idx}`,
+      subject: subject || `Email ${idx + 1}`,
+      from,
+      date: dateHeader,
+      isoDate,
+      snippet: normalized.slice(0, 280),
+      bodyExcerpt: normalized.slice(0, 950),
+      links,
+    };
+  });
+}
