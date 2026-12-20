@@ -320,3 +320,171 @@ export async function deleteGoogleCalendarEvent(
     method: 'DELETE',
   });
 }
+
+function formatCompactDateTime(date: string, time: string): string {
+  const cleanDate = date.replace(/-/g, '').slice(0, 8);
+  const cleanTime = /^\d{2}:\d{2}$/.test(time) ? `${time.replace(':', '')}00` : '090000';
+  return `${cleanDate}T${cleanTime}`;
+}
+
+export function buildGoogleCalendarTemplateUrl(input: {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  description?: string;
+}): string {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const startStr = formatCompactDateTime(input.date, input.startTime || '18:00');
+  const endHHMM =
+    input.endTime && input.startTime && input.endTime > input.startTime
+      ? input.endTime
+      : '20:00';
+  const endStr = formatCompactDateTime(input.date, endHHMM);
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: input.title.trim() || 'AttendWise Focus Session',
+    dates: `${startStr}/${endStr}`,
+    ctz: timeZone,
+    details: (input.description || 'Scheduled via AttendWise').trim(),
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function escapeIcsText(val: string): string {
+  return val
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+export function exportProductivityToIcs(
+  events: Array<{
+    id: number;
+    title: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    notes?: string;
+    completed?: boolean;
+  }>
+): string {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//AttendWise//Semester Planner//EN',
+    'CALSCALE:GREGORIAN',
+  ];
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  for (const ev of events) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.date)) continue;
+    const dtStart = formatCompactDateTime(ev.date, ev.startTime || '18:00');
+    const endHHMM =
+      ev.endTime && ev.startTime && ev.endTime > ev.startTime ? ev.endTime : '20:00';
+    const dtEnd = formatCompactDateTime(ev.date, endHHMM);
+    const summary = ev.completed ? `[Done] ${ev.title}` : ev.title;
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:attendwise-${ev.id}-${dtStart}@attendwise.app`);
+    lines.push(`DTSTAMP:${stamp}`);
+    lines.push(`DTSTART:${dtStart}`);
+    lines.push(`DTEND:${dtEnd}`);
+    lines.push(`SUMMARY:${escapeIcsText(summary)}`);
+    if (ev.notes) {
+      lines.push(`DESCRIPTION:${escapeIcsText(ev.notes)}`);
+    }
+    lines.push('END:VEVENT');
+  }
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
+export interface ParsedIcsEvent {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  notes: string;
+  completed: boolean;
+}
+
+function unescapeIcsText(val: string): string {
+  return val
+    .replace(/\\n/gi, ' ')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function parseIcsDateTimeValue(raw: string): { date: string; time: string } | null {
+  const val = raw.trim();
+  const dateTimeMatch = val.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/);
+  if (dateTimeMatch) {
+    const [, y, m, d, hh, mm] = dateTimeMatch;
+    if (val.endsWith('Z')) {
+      const utc = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm)));
+      return {
+        date: `${utc.getFullYear()}-${pad2(utc.getMonth() + 1)}-${pad2(utc.getDate())}`,
+        time: `${pad2(utc.getHours())}:${pad2(utc.getMinutes())}`,
+      };
+    }
+    return { date: `${y}-${m}-${d}`, time: `${hh}:${mm}` };
+  }
+  const dateOnlyMatch = val.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (dateOnlyMatch) {
+    return { date: `${dateOnlyMatch[1]}-${dateOnlyMatch[2]}-${dateOnlyMatch[3]}`, time: '09:00' };
+  }
+  return null;
+}
+
+export function parseIcsEvents(icsText: string): ParsedIcsEvent[] {
+  const unfolded = icsText.replace(/\r?\n[ \t]/g, '');
+  const lines = unfolded.split(/\r?\n/);
+  const results: ParsedIcsEvent[] = [];
+  let inEvent = false;
+  let current: Record<string, string> = {};
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === 'BEGIN:VEVENT') {
+      inEvent = true;
+      current = {};
+      continue;
+    }
+    if (trimmed === 'END:VEVENT') {
+      if (inEvent) {
+        const start = parseIcsDateTimeValue(current.DTSTART || '');
+        if (start && current.SUMMARY) {
+          const end = parseIcsDateTimeValue(current.DTEND || '');
+          const rawSummary = unescapeIcsText(current.SUMMARY);
+          const completed = /^\s*\[Done\]\s*/i.test(rawSummary);
+          const title = rawSummary.replace(/^\s*\[Done\]\s*/i, '').trim() || rawSummary;
+          const startTime = start.time;
+          let endTime = end?.time && end.time > startTime ? end.time : '19:30';
+          if (endTime <= startTime) endTime = '23:59';
+          results.push({
+            title: title.slice(0, 140),
+            date: start.date,
+            startTime,
+            endTime,
+            notes: unescapeIcsText(current.DESCRIPTION || '').slice(0, 380),
+            completed,
+          });
+        }
+      }
+      inEvent = false;
+      current = {};
+      continue;
+    }
+    if (!inEvent) continue;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const propName = trimmed.slice(0, colonIdx).split(';')[0].toUpperCase();
+    const propValue = trimmed.slice(colonIdx + 1);
+    current[propName] = propValue;
+  }
+
+  return results;
+}
+

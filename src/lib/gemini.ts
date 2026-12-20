@@ -4555,6 +4555,740 @@ Return ONLY valid JSON: { "events": [ ...same fields... ] }`;
   };
 }
 
+export interface ScannedEmailInput {
+  id: string;
+  subject: string;
+  from: string;
+  date: string;
+  isoDate?: string;
+  snippet: string;
+  bodyExcerpt: string;
+  links?: string[];
+}
+
+export interface EmailScheduleFinding {
+  emailId: string;
+  subject: string;
+  from: string;
+  emailType:
+    | 'registration'
+    | 'invitation'
+    | 'interview'
+    | 'deadline'
+    | 'cancellation'
+    | 'reschedule'
+    | 'other';
+  eventTitle: string;
+  extractedDate: string;
+  extractedStartTime: string;
+  extractedEndTime: string;
+  link?: string;
+  statusSummary: string;
+}
+
+export interface ProposedScheduleFix {
+  id: string;
+  type: 'add' | 'reschedule' | 'cancel_existing';
+  emailId: string;
+  emailSubject: string;
+  reason: string;
+  targetProductivityId?: number;
+  title: string;
+  category: 'hackathon' | 'coding' | 'project' | 'learning' | 'goal';
+  date: string;
+  startTime: string;
+  endTime: string;
+  priority: 'low' | 'medium' | 'high';
+  notes: string;
+  attendanceNote: string;
+  conflictWarning?: string;
+  link?: string;
+}
+
+export interface EmailSyncAnalysisResult {
+  summary: string;
+  scannedCount: number;
+  relevantCount: number;
+  findings: EmailScheduleFinding[];
+  proposedFixes: ProposedScheduleFix[];
+}
+
+function extractFirstTimeRange(text: string): { startTime: string; endTime: string } {
+  const m = text.match(
+    /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i
+  );
+  const to24 = (hRaw: number, minRaw: number, mer?: string): string => {
+    let h = hRaw;
+    const min = Math.min(59, Math.max(0, minRaw || 0));
+    const lowerMer = (mer || '').toLowerCase();
+    if (lowerMer === 'pm' && h < 12) h += 12;
+    if (lowerMer === 'am' && h === 12) h = 0;
+    return `${String(Math.min(23, Math.max(0, h))).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  };
+
+  if (m) {
+    const startMer = m[3] || m[6];
+    const startTime = to24(Number(m[1]), Number(m[2] || 0), startMer);
+    let endTime = to24(Number(m[4]), Number(m[5] || 0), m[6]);
+    if (endTime <= startTime) {
+      const [sh, sm] = startTime.split(':').map(Number);
+      endTime = `${String(Math.min(23, (sh || 18) + 2)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+    }
+    return { startTime, endTime };
+  }
+
+  const single = text.match(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b|\b(\d{1,2})\s*(am|pm)\b/i);
+  if (single) {
+    const hr = Number(single[1] || single[4]);
+    const mn = Number(single[2] || 0);
+    const mer = single[3] || single[5];
+    if (hr >= 0 && hr <= 23) {
+      const startTime = to24(hr, mn, mer);
+      const [sh, sm] = startTime.split(':').map(Number);
+      const endTime = `${String(Math.min(23, (sh || 18) + 2)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+      return { startTime, endTime };
+    }
+  }
+
+  return { startTime: '18:00', endTime: '20:00' };
+}
+
+function extractBestDateFromEmailText(text: string, refDate: string, refYear: number): string | null {
+  const isoMatch = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (isoMatch) {
+    const d = normalizeDateString(isoMatch[1], refYear);
+    if (d && d >= refDate) return d;
+  }
+
+  const namedDateMatch = text.match(
+    /\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*(?:\s*,?\s*20\d{2})?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*20\d{2})?)\b/i
+  );
+  if (namedDateMatch) {
+    const d = normalizeDateString(namedDateMatch[1], refYear);
+    if (d && d >= refDate) return d;
+  }
+
+  return null;
+}
+
+function titleTokenOverlap(a: string, b: string): number {
+  const tokA = new Set(
+    a
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3)
+  );
+  const tokB = new Set(
+    b
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3)
+  );
+  let hits = 0;
+  for (const w of tokA) {
+    if (tokB.has(w)) hits++;
+  }
+  return hits;
+}
+
+export async function analyzeEmailsAndFixSchedule(params: {
+  emails: ScannedEmailInput[];
+  referenceDate: string;
+  defaultMinAttendance: number;
+  upcomingDays: Array<{
+    date: string;
+    dayName: string;
+    reason: string;
+    eligibleForProductivityLeave: boolean;
+    scheduledClassCount: number;
+    hasOneCredit: boolean;
+    hasLab: boolean;
+    oneCreditSubjectNames: string[];
+    labSubjectNames: string[];
+    atRiskSubjectNames: string[];
+    subjectNames: string[];
+  }>;
+  existingProductivity: Array<{
+    id: number;
+    title: string;
+    category: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    priority: 'low' | 'medium' | 'high';
+    notes: string;
+    completed: boolean;
+  }>;
+}): Promise<EmailSyncAnalysisResult> {
+  const refDate = /^\d{4}-\d{2}-\d{2}$/.test(params.referenceDate)
+    ? params.referenceDate
+    : new Date().toISOString().slice(0, 10);
+  const refYear = Number(refDate.slice(0, 4)) || 2026;
+  const minFloor = Math.max(75, params.defaultMinAttendance || 75);
+
+  const emails = params.emails.slice(0, 30);
+  if (emails.length === 0) {
+    return {
+      summary: 'No recent emails found in Gmail to scan.',
+      scannedCount: 0,
+      relevantCount: 0,
+      findings: [],
+      proposedFixes: [],
+    };
+  }
+
+  const dayLookup = new Map(params.upcomingDays.map((d) => [d.date, d]));
+  const nextSafeEveningOrFreeDay = (afterDate = refDate): string => {
+    const match = params.upcomingDays.find(
+      (d) =>
+        d.date >= afterDate &&
+        (d.eligibleForProductivityLeave || d.scheduledClassCount === 0)
+    );
+    return match?.date || params.upcomingDays.find((d) => d.date >= afterDate)?.date || refDate;
+  };
+
+  const evaluateAttendanceSafety = (
+    targetDate: string,
+    startTime: string,
+    endTime: string,
+    isFixedExternalTime: boolean
+  ): {
+    finalDate: string;
+    finalStartTime: string;
+    finalEndTime: string;
+    attendanceNote: string;
+    conflictWarning?: string;
+  } => {
+    const day = dayLookup.get(targetDate);
+    let finalDate = targetDate;
+    let finalStart = normalizeTimeString(startTime || '18:00');
+    let finalEnd = normalizeTimeString(endTime || '20:00');
+    if (finalEnd <= finalStart) {
+      const [sh, sm] = finalStart.split(':').map(Number);
+      finalEnd = `${String(Math.min(23, (sh || 18) + 2)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+    }
+
+    if (!day) {
+      return {
+        finalDate,
+        finalStartTime: finalStart,
+        finalEndTime: finalEnd,
+        attendanceNote: 'Scheduled on target date.',
+      };
+    }
+
+    const hasProtectedClasses =
+      day.scheduledClassCount > 0 && !day.eligibleForProductivityLeave;
+
+    if (!hasProtectedClasses) {
+      return {
+        finalDate,
+        finalStartTime: finalStart,
+        finalEndTime: finalEnd,
+        attendanceNote:
+          day.scheduledClassCount === 0
+            ? `Safe off-day / holiday (${day.dayName})`
+            : `Attendance-safe day (≥${minFloor}%, no 1-credit or lab)`,
+      };
+    }
+
+    const blockedWhy: string[] = [];
+    if (day.hasOneCredit) blockedWhy.push(`1-credit (${day.oneCreditSubjectNames.join(', ')})`);
+    if (day.hasLab) blockedWhy.push(`Lab (${day.labSubjectNames.join(', ')})`);
+    if (day.atRiskSubjectNames.length > 0) {
+      blockedWhy.push(`<${minFloor}% risk (${day.atRiskSubjectNames.join(', ')})`);
+    }
+    const reasonLabel = blockedWhy.join(' & ') || `>=${minFloor}% class protection`;
+
+    // If during normal daytime classes (before 17:30), protect attendance!
+    if (finalStart < '17:30') {
+      if (!isFixedExternalTime) {
+        finalStart = '18:00';
+        finalEnd = '20:00';
+        return {
+          finalDate,
+          finalStartTime: finalStart,
+          finalEndTime: finalEnd,
+          attendanceNote: `Moved to evening (18:00–20:00) so you do not miss ${reasonLabel}.`,
+        };
+      }
+      return {
+        finalDate,
+        finalStartTime: finalStart,
+        finalEndTime: finalEnd,
+        attendanceNote: `Protected rule alert: attend your classes for ${reasonLabel}.`,
+        conflictWarning: `Event time (${finalStart}–${finalEnd}) overlaps ${reasonLabel}. Keep classes covered before attending.`,
+      };
+    }
+
+    return {
+      finalDate,
+      finalStartTime: finalStart,
+      finalEndTime: finalEnd,
+      attendanceNote: `Evening slot outside class hours — protects ${reasonLabel}.`,
+    };
+  };
+
+  // Helper to run deterministic regex extraction if AI returns empty or fails
+  const heuristicAnalyzeEmails = (): EmailSyncAnalysisResult => {
+    const findings: EmailScheduleFinding[] = [];
+    const proposedFixes: ProposedScheduleFix[] = [];
+    const emailById = new Map(emails.map((e) => [e.id, e]));
+
+    for (const em of emails) {
+      const combined = `${em.subject}\n${em.snippet}\n${em.bodyExcerpt}`;
+      const lower = combined.toLowerCase();
+      const looksScheduleRelevant =
+        /\b(hackathon|workshop|webinar|meetup|interview|assessment|shortlisted|registered|registration|confirmed|confirmation|rsvp|ticket|submission|deadline|cancelled|canceled|rescheduled|postponed|seminar|bootcamp|coding\s*contest|codeforces|unstop|devpost|lu\.ma|luma|eventbrite)\b/i.test(
+          combined
+        );
+      if (!looksScheduleRelevant) continue;
+
+      const isCancellation = /\b(cancelled|canceled|called\s+off|withdrawn)\b/i.test(lower);
+      const isReschedule = /\b(rescheduled|postponed|new\s+date|moved\s+to|time\s+changed)\b/i.test(lower);
+      const isInterview = /\b(interview|assessment|coding\s*round|shortlisted|test\s*link)\b/i.test(lower);
+      const isDeadline = /\b(deadline|last\s*date|due\s*date|submission)\b/i.test(lower);
+      const isRegistration = /\b(registered|registration|confirmed|confirmation|ticket|seat\s*booked|you['’]?re\s+in)\b/i.test(lower);
+
+      const emailType: EmailScheduleFinding['emailType'] = isCancellation
+        ? 'cancellation'
+        : isReschedule
+        ? 'reschedule'
+        : isInterview
+        ? 'interview'
+        : isDeadline
+        ? 'deadline'
+        : isRegistration
+        ? 'registration'
+        : 'invitation';
+
+      const extractedDate =
+        extractBestDateFromEmailText(combined, refDate, refYear) ||
+        (isCancellation ? '' : nextSafeEveningOrFreeDay(refDate));
+      const { startTime, endTime } = extractFirstTimeRange(combined);
+      const primaryLink = em.links?.[0];
+      const cleanTitle = em.subject
+        .replace(/^(re|fwd|fw)\s*:\s*/gi, '')
+        .replace(/^(registration confirmed|you'?re registered|invitation|reminder)\s*[-:]\s*/i, '')
+        .trim()
+        .slice(0, 110);
+
+      findings.push({
+        emailId: em.id,
+        subject: em.subject,
+        from: em.from,
+        emailType,
+        eventTitle: cleanTitle || em.subject.slice(0, 110),
+        extractedDate: extractedDate || refDate,
+        extractedStartTime: startTime,
+        extractedEndTime: endTime,
+        link: primaryLink,
+        statusSummary: isCancellation
+          ? 'Email reports event/session cancellation.'
+          : isReschedule
+          ? 'Email reports updated date/time.'
+          : isRegistration
+          ? 'Confirmed registration / ticket found in inbox.'
+          : isInterview
+          ? 'Interview or assessment schedule found.'
+          : isDeadline
+          ? 'Submission / project deadline found.'
+          : 'Upcoming event invite found.',
+      });
+
+      const matchedExisting = params.existingProductivity.find(
+        (p) =>
+          p.notes.includes(`[Gmail:${em.id}]`) ||
+          titleTokenOverlap(p.title, cleanTitle) >= 2
+      );
+
+      if (isCancellation && matchedExisting) {
+        proposedFixes.push({
+          id: `fix-cancel-${em.id}-${matchedExisting.id}`,
+          type: 'cancel_existing',
+          emailId: em.id,
+          emailSubject: em.subject,
+          reason: `Email confirms "${matchedExisting.title}" was cancelled.`,
+          targetProductivityId: matchedExisting.id,
+          title: matchedExisting.title,
+          category: (matchedExisting.category as ProposedScheduleFix['category']) || 'goal',
+          date: matchedExisting.date,
+          startTime: matchedExisting.startTime,
+          endTime: matchedExisting.endTime,
+          priority: matchedExisting.priority,
+          notes: matchedExisting.notes,
+          attendanceNote: 'Frees up slot in your productivity schedule.',
+          link: primaryLink,
+        });
+        continue;
+      }
+
+      if (isReschedule && matchedExisting && extractedDate) {
+        const safety = evaluateAttendanceSafety(extractedDate, startTime, endTime, isInterview);
+        proposedFixes.push({
+          id: `fix-resched-${em.id}-${matchedExisting.id}`,
+          type: 'reschedule',
+          emailId: em.id,
+          emailSubject: em.subject,
+          reason: `Rescheduled from ${matchedExisting.date} (${matchedExisting.startTime}) based on email update.`,
+          targetProductivityId: matchedExisting.id,
+          title: matchedExisting.title,
+          category: (matchedExisting.category as ProposedScheduleFix['category']) || 'hackathon',
+          date: safety.finalDate,
+          startTime: safety.finalStartTime,
+          endTime: safety.finalEndTime,
+          priority: isInterview ? 'high' : matchedExisting.priority,
+          notes: `[Gmail:${em.id}] ${primaryLink || ''} ${matchedExisting.notes}`.trim().slice(0, 390),
+          attendanceNote: safety.attendanceNote,
+          conflictWarning: safety.conflictWarning,
+          link: primaryLink,
+        });
+        continue;
+      }
+
+      if (!matchedExisting && extractedDate && !isCancellation) {
+        const safety = evaluateAttendanceSafety(extractedDate, startTime, endTime, isInterview || isRegistration);
+        const cat: ProposedScheduleFix['category'] = /hack/i.test(combined)
+          ? 'hackathon'
+          : /project|submission/i.test(combined)
+          ? 'project'
+          : /workshop|bootcamp|seminar|meetup|webinar/i.test(combined)
+          ? 'learning'
+          : /interview|assessment|coding|dsa|contest/i.test(combined)
+          ? 'coding'
+          : 'goal';
+        proposedFixes.push({
+          id: `fix-add-${em.id}`,
+          type: 'add',
+          emailId: em.id,
+          emailSubject: em.subject,
+          reason: `${isRegistration ? 'Confirmed registration' : isInterview ? 'Scheduled interview/assessment' : isDeadline ? 'Tracked deadline prep' : 'Event from email'} on ${safety.finalDate}.`,
+          title: `${cleanTitle || 'Email Event'}`.slice(0, 120),
+          category: cat,
+          date: safety.finalDate,
+          startTime: safety.finalStartTime,
+          endTime: safety.finalEndTime,
+          priority: isInterview || isDeadline || isRegistration ? 'high' : 'medium',
+          notes: `[Gmail:${em.id}]${isRegistration ? ' [Going]' : ''} ${primaryLink ? primaryLink : ''}`.trim().slice(0, 390),
+          attendanceNote: safety.attendanceNote,
+          conflictWarning: safety.conflictWarning,
+          link: primaryLink,
+        });
+      }
+
+      void emailById;
+    }
+
+    return {
+      summary:
+        proposedFixes.length > 0
+          ? `Scanned ${emails.length} recent emails, tracked ${findings.length} schedule email${findings.length === 1 ? '' : 's'}, and prepared ${proposedFixes.length} attendance-safe schedule fix${proposedFixes.length === 1 ? '' : 'es'}.`
+          : `Scanned ${emails.length} recent emails (${findings.length} schedule-related found; no pending schedule fixes needed).`,
+      scannedCount: emails.length,
+      relevantCount: findings.length,
+      findings,
+      proposedFixes: proposedFixes.slice(0, 12),
+    };
+  };
+
+  const compactEmailsText = emails
+    .map(
+      (e) =>
+        `ID=${e.id} | Received=${e.isoDate || e.date} | From=${e.from} | Subject=${e.subject} | Links=[${(e.links || []).slice(0, 3).join(', ')}] | Body=${e.bodyExcerpt || e.snippet}`
+    )
+    .join('\n---\n');
+
+  const compactDaysText = params.upcomingDays
+    .slice(0, 45)
+    .map(
+      (d) =>
+        `${d.date} (${d.dayName}): leaveSafe=${d.eligibleForProductivityLeave}, classes=${d.scheduledClassCount}${d.hasOneCredit ? ', HAS_1_CREDIT' : ''}${d.hasLab ? ', HAS_LAB' : ''}${d.atRiskSubjectNames.length > 0 ? ', BELOW_75_RISK' : ''}`
+    )
+    .join('\n');
+
+  const compactExistingText =
+    params.existingProductivity.length > 0
+      ? params.existingProductivity
+          .slice(0, 40)
+          .map(
+            (p) =>
+              `id=${p.id} | ${p.date} ${p.startTime}-${p.endTime} | ${p.title} (${p.category}, priority=${p.priority}) | notes=${p.notes}`
+          )
+          .join('\n')
+      : '(None yet)';
+
+  const systemInstruction = `You are AttendWise Email-to-Schedule Assistant.
+Your job is to inspect the student's scanned Gmail messages and propose safe fixes to their productivity schedule while STRICTLY protecting:
+1. All 1-credit courses (NEVER skip classes).
+2. All Lab sessions (NEVER skip classes).
+3. Minimum ${minFloor}% attendance (do NOT schedule daytime events conflicting with classes; place prep/focus blocks in the evening 18:00-21:00 or on leaveSafe=true/0-class days, and if an existing lower-priority task overlaps a newly confirmed event, propose rescheduling that task to the next safe day).
+
+Analyze emails for: hackathon/workshop/meetup registrations, confirmations, invites, interviews, assessments, deadlines, cancellations, or reschedules. Ignore marketing spam, receipts, OTPs, and social alerts unless an explicit confirmed user event is present.
+Never emit duplicates for items already matching existingProductivity (check [Gmail:<id>] tags and titles) UNLESS the email cancels or reschedules it.
+
+Return ONLY valid JSON:
+{
+  "summary": "1-2 concise plain sentences summarizing findings and proposed fixes",
+  "findings": [
+    {
+      "emailId": "exact ID from input",
+      "emailType": "registration"|"invitation"|"interview"|"deadline"|"cancellation"|"reschedule"|"other",
+      "eventTitle": "clean concise title",
+      "extractedDate": "YYYY-MM-DD",
+      "extractedStartTime": "HH:MM",
+      "extractedEndTime": "HH:MM",
+      "link": "https://... or empty string",
+      "statusSummary": "short 1-sentence summary"
+    }
+  ],
+  "proposedFixes": [
+    {
+      "type": "add"|"reschedule"|"cancel_existing",
+      "emailId": "exact ID from input",
+      "targetProductivityId": integer or null,
+      "title": "clean block/event title",
+      "category": "hackathon"|"coding"|"project"|"learning"|"goal",
+      "date": "YYYY-MM-DD (>= ${refDate})",
+      "startTime": "HH:MM",
+      "endTime": "HH:MM",
+      "priority": "low"|"medium"|"high",
+      "reason": "why this schedule fix is recommended",
+      "isFixedTime": boolean,
+      "link": "https://... or empty string"
+    }
+  ]
+}`;
+
+  const prompt = `Reference date (today): ${refDate}
+
+EXISTING PRODUCTIVITY SCHEDULE:
+${compactExistingText}
+
+UPCOMING ATTENDANCE-SAFE DAYS:
+${compactDaysText}
+
+SCANNED EMAILS (${emails.length}):
+${compactEmailsText}`;
+
+  const normalizeAiOutput = (rawParsed: unknown): EmailSyncAnalysisResult | null => {
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) return null;
+    const root = rawParsed as Record<string, unknown>;
+    const emailMap = new Map(emails.map((e) => [e.id, e]));
+    const prodMap = new Map(params.existingProductivity.map((p) => [p.id, p]));
+
+    const rawFindings = Array.isArray(root.findings) ? root.findings : [];
+    const findings: EmailScheduleFinding[] = [];
+    for (const item of rawFindings) {
+      if (!item || typeof item !== 'object') continue;
+      const f = item as Record<string, unknown>;
+      const emailId = String(f.emailId || '').trim();
+      const srcEmail = emailMap.get(emailId);
+      if (!srcEmail) continue;
+      const rawType = String(f.emailType || 'other').toLowerCase();
+      const emailType: EmailScheduleFinding['emailType'] =
+        rawType === 'registration' ||
+        rawType === 'invitation' ||
+        rawType === 'interview' ||
+        rawType === 'deadline' ||
+        rawType === 'cancellation' ||
+        rawType === 'reschedule'
+          ? rawType
+          : 'other';
+      const extractedDate =
+        normalizeDateString(String(f.extractedDate || ''), refYear) || srcEmail.isoDate || refDate;
+      const startTime = normalizeTimeString(String(f.extractedStartTime || '18:00'));
+      const endTime = normalizeTimeString(String(f.extractedEndTime || '20:00'));
+      const link = String(f.link || srcEmail.links?.[0] || '').trim();
+
+      findings.push({
+        emailId,
+        subject: srcEmail.subject,
+        from: srcEmail.from,
+        emailType,
+        eventTitle: String(f.eventTitle || srcEmail.subject).trim().slice(0, 120),
+        extractedDate,
+        extractedStartTime: startTime,
+        extractedEndTime: endTime,
+        link: /^https?:\/\//i.test(link) ? link : undefined,
+        statusSummary: String(f.statusSummary || srcEmail.snippet).trim().slice(0, 200),
+      });
+    }
+
+    const rawFixes = Array.isArray(root.proposedFixes) ? root.proposedFixes : [];
+    const proposedFixes: ProposedScheduleFix[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const item of rawFixes) {
+      if (!item || typeof item !== 'object') continue;
+      const fx = item as Record<string, unknown>;
+      const rawType = String(fx.type || 'add').toLowerCase();
+      const type: ProposedScheduleFix['type'] =
+        rawType === 'reschedule' || rawType === 'cancel_existing' ? rawType : 'add';
+
+      const emailId = String(fx.emailId || '').trim();
+      const srcEmail = emailMap.get(emailId);
+      if (!srcEmail) continue;
+
+      const targetIdNum = Number(fx.targetProductivityId);
+      const targetExisting =
+        Number.isInteger(targetIdNum) && targetIdNum > 0 ? prodMap.get(targetIdNum) : undefined;
+
+      if ((type === 'reschedule' || type === 'cancel_existing') && !targetExisting) {
+        continue;
+      }
+
+      const rawDate = normalizeDateString(String(fx.date || ''), refYear);
+      const targetDate =
+        rawDate && rawDate >= refDate
+          ? rawDate
+          : targetExisting?.date || nextSafeEveningOrFreeDay(refDate);
+      const startTime = normalizeTimeString(String(fx.startTime || targetExisting?.startTime || '18:00'));
+      const endTime = normalizeTimeString(String(fx.endTime || targetExisting?.endTime || '20:00'));
+      const title = String(fx.title || targetExisting?.title || srcEmail.subject).trim().slice(0, 130);
+      if (!title) continue;
+
+      if (type === 'add') {
+        const duplicate = params.existingProductivity.some(
+          (p) =>
+            p.notes.includes(`[Gmail:${emailId}]`) ||
+            (p.date === targetDate && p.title.toLowerCase().trim() === title.toLowerCase().trim())
+        );
+        if (duplicate) continue;
+      }
+
+      const safety =
+        type === 'cancel_existing'
+          ? {
+              finalDate: targetExisting!.date,
+              finalStartTime: targetExisting!.startTime,
+              finalEndTime: targetExisting!.endTime,
+              attendanceNote: 'Removes cancelled event and frees your schedule.',
+              conflictWarning: undefined,
+            }
+          : evaluateAttendanceSafety(
+              targetDate,
+              startTime,
+              endTime,
+              Boolean(fx.isFixedTime)
+            );
+
+      const catRaw = String(fx.category || 'coding').toLowerCase();
+      const category: ProposedScheduleFix['category'] =
+        catRaw === 'hackathon' || catRaw === 'project' || catRaw === 'learning' || catRaw === 'goal'
+          ? catRaw
+          : 'coding';
+      const prioRaw = String(fx.priority || 'medium').toLowerCase();
+      const priority: ProposedScheduleFix['priority'] =
+        prioRaw === 'high' || prioRaw === 'low' ? prioRaw : 'medium';
+
+      const linkRaw = String(fx.link || srcEmail.links?.[0] || '').trim();
+      const safeLink = /^https?:\/\//i.test(linkRaw) ? linkRaw : undefined;
+      const fixId = `fix-${type}-${emailId}-${targetExisting?.id ?? 'new'}`;
+      if (seenKeys.has(fixId)) continue;
+      seenKeys.add(fixId);
+
+      proposedFixes.push({
+        id: fixId,
+        type,
+        emailId,
+        emailSubject: srcEmail.subject,
+        reason: String(fx.reason || 'Detected schedule update in email.').trim().slice(0, 220),
+        targetProductivityId: targetExisting?.id,
+        title,
+        category,
+        date: safety.finalDate,
+        startTime: safety.finalStartTime,
+        endTime: safety.finalEndTime,
+        priority,
+        notes:
+          type === 'cancel_existing'
+            ? targetExisting!.notes
+            : `[Gmail:${emailId}]${findings.find((f) => f.emailId === emailId)?.emailType === 'registration' ? ' [Going]' : ''} ${safeLink || ''}`.trim().slice(0, 390),
+        attendanceNote: safety.attendanceNote,
+        conflictWarning: safety.conflictWarning,
+        link: safeLink,
+      });
+    }
+
+    // Check for any newly added confirmed/high-priority block colliding with an existing lower-priority task
+    for (const addFix of proposedFixes.filter((f) => f.type === 'add')) {
+      const colliding = params.existingProductivity.find(
+        (p) =>
+          !p.completed &&
+          p.date === addFix.date &&
+          !(addFix.endTime <= p.startTime || addFix.startTime >= p.endTime) &&
+          p.title.toLowerCase().trim() !== addFix.title.toLowerCase().trim() &&
+          !proposedFixes.some((f) => f.targetProductivityId === p.id)
+      );
+      if (colliding) {
+        const altDate = nextSafeEveningOrFreeDay(addDaysUTC(addFix.date, 1));
+        const altSafety = evaluateAttendanceSafety(altDate, colliding.startTime, colliding.endTime, false);
+        proposedFixes.push({
+          id: `fix-resched-conflict-${colliding.id}`,
+          type: 'reschedule',
+          emailId: addFix.emailId,
+          emailSubject: addFix.emailSubject,
+          reason: `Overlaps "${addFix.title}" on ${addFix.date} — moved to next attendance-safe slot.`,
+          targetProductivityId: colliding.id,
+          title: colliding.title,
+          category: (colliding.category as ProposedScheduleFix['category']) || 'coding',
+          date: altSafety.finalDate,
+          startTime: altSafety.finalStartTime,
+          endTime: altSafety.finalEndTime,
+          priority: colliding.priority,
+          notes: colliding.notes,
+          attendanceNote: altSafety.attendanceNote,
+        });
+      }
+    }
+
+    const summaryText =
+      String(root.summary || '').trim() ||
+      `Scanned ${emails.length} emails, tracked ${findings.length} relevant item${findings.length === 1 ? '' : 's'}, and prepared ${proposedFixes.length} schedule fix${proposedFixes.length === 1 ? '' : 'es'}.`;
+
+    return {
+      summary: summaryText,
+      scannedCount: emails.length,
+      relevantCount: findings.length,
+      findings,
+      proposedFixes: proposedFixes.slice(0, 14),
+    };
+  };
+
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction: systemInstruction,
+          store: false,
+        }),
+        40000
+      );
+      const parsed = normalizeAiOutput(extractJsonObjectOrArray((interaction.output_text ?? '').trim()));
+      if (parsed) return parsed;
+    } catch (err) {
+      console.warn('Gemini email-to-schedule analysis fallback:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  const groqKey = getGroqApiKey();
+  if (groqKey) {
+    try {
+      const rawText = await callGroqAPI(prompt, systemInstruction);
+      const parsed = normalizeAiOutput(extractJsonObjectOrArray(rawText));
+      if (parsed) return parsed;
+    } catch (err) {
+      console.warn('Groq email-to-schedule analysis fallback:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  return heuristicAnalyzeEmails();
+}
+
+
 
 
 

@@ -7,9 +7,11 @@ import {
   CheckCircle2,
   Code2,
   Compass,
+  Download,
   ExternalLink,
   Globe,
   Loader2,
+  Mail,
   Plus,
   RefreshCw,
   Rocket,
@@ -17,13 +19,20 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   EngineInput,
   findProductivityDays,
   simulateDayAbsence,
 } from '../lib/attendanceEngine.ts';
-import { GoogleCalendarEventItem } from '../lib/googleCalendar.ts';
+import {
+  buildGoogleCalendarTemplateUrl,
+  exportProductivityToIcs,
+  GoogleCalendarEventItem,
+  parseIcsEvents,
+} from '../lib/googleCalendar.ts';
 import { ProductivityCategory, ProductivityEvent } from '../types/attendwise.ts';
 
 export interface GoogleCalendarSyncRequest {
@@ -82,6 +91,53 @@ interface DiscoveredEventItem {
   monthLabel?: string;
 }
 
+export interface EmailScheduleFindingItem {
+  emailId: string;
+  subject: string;
+  from: string;
+  emailType:
+    | 'registration'
+    | 'invitation'
+    | 'interview'
+    | 'deadline'
+    | 'cancellation'
+    | 'reschedule'
+    | 'other';
+  eventTitle: string;
+  extractedDate: string;
+  extractedStartTime: string;
+  extractedEndTime: string;
+  link?: string;
+  statusSummary: string;
+}
+
+export interface ProposedScheduleFixItem {
+  id: string;
+  type: 'add' | 'reschedule' | 'cancel_existing';
+  emailId: string;
+  emailSubject: string;
+  reason: string;
+  targetProductivityId?: number;
+  title: string;
+  category: 'hackathon' | 'coding' | 'project' | 'learning' | 'goal';
+  date: string;
+  startTime: string;
+  endTime: string;
+  priority: 'low' | 'medium' | 'high';
+  notes: string;
+  attendanceNote: string;
+  conflictWarning?: string;
+  link?: string;
+}
+
+export interface EmailSyncAnalysisPayload {
+  summary: string;
+  scannedCount: number;
+  relevantCount: number;
+  findings: EmailScheduleFindingItem[];
+  proposedFixes: ProposedScheduleFixItem[];
+}
+
 interface Props {
   engineInput: EngineInput;
   productivityEvents: ProductivityEvent[];
@@ -91,6 +147,13 @@ interface Props {
   lastCalendarSyncAt: string | null;
   calendarError: string | null;
   calendarSyncMessage: string | null;
+  emailScanBusy: boolean;
+  lastEmailScanAt: string | null;
+  emailAnalysis: EmailSyncAnalysisPayload | null;
+  emailError: string | null;
+  onScanEmails: () => Promise<void>;
+  onApplyEmailFixes: (fixes: ProposedScheduleFixItem[], syncToCalendar: boolean) => Promise<void>;
+  onDismissEmailFix: (fixId: string) => void;
   onConnectGoogleCalendar: () => Promise<void>;
   onSyncGoogleCalendar: () => Promise<void>;
   onRequestGoogleCalendarSync: (req: GoogleCalendarSyncRequest) => void;
@@ -150,6 +213,13 @@ export function ProductivityView({
   lastCalendarSyncAt,
   calendarError,
   calendarSyncMessage,
+  emailScanBusy,
+  lastEmailScanAt,
+  emailAnalysis,
+  emailError,
+  onScanEmails,
+  onApplyEmailFixes,
+  onDismissEmailFix,
   onConnectGoogleCalendar,
   onSyncGoogleCalendar,
   onRequestGoogleCalendarSync,
@@ -171,6 +241,14 @@ export function ProductivityView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Email fix review checklist state
+  const [uncheckedFixIds, setUncheckedFixIds] = useState<Set<string>>(() => new Set());
+  const [alsoSyncEmailFixesToGcal, setAlsoSyncEmailFixesToGcal] = useState(false);
+  const [applyingFixes, setApplyingFixes] = useState(false);
+
+  // Track which event links were opened without auto-marking Going
+  const [openedApplyKeys, setOpenedApplyKeys] = useState<Set<string>>(() => new Set());
 
   // Conversational AI Planner Agent state
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
@@ -237,13 +315,18 @@ export function ProductivityView({
     return productivityEvents.filter((e) => e.category === filterCat);
   }, [productivityEvents, filterCat]);
 
-  const appliedKeySet = useMemo(() => {
-    const set = new Set<string>();
+  const appliedEventMap = useMemo(() => {
+    const map = new Map<string, ProductivityEvent>();
     for (const p of productivityEvents) {
-      set.add(`${p.date}|${p.title.toLowerCase().trim()}`);
+      map.set(`${p.date}|${p.title.toLowerCase().trim()}`, p);
     }
-    return set;
+    return map;
   }, [productivityEvents]);
+
+  const appliedKeySet = useMemo(
+    () => new Set(appliedEventMap.keys()),
+    [appliedEventMap]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -424,6 +507,70 @@ export function ProductivityView({
     }
   };
 
+  const handleExportIcs = () => {
+    setErrorMsg(null);
+    setStatusNote(null);
+    if (productivityEvents.length === 0) {
+      setErrorMsg('No productivity sessions or applied events to export yet.');
+      return;
+    }
+    const ics = exportProductivityToIcs(productivityEvents);
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `attendwise-productivity-${engineInput.referenceDate}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatusNote(
+      `Downloaded ${productivityEvents.length} event${productivityEvents.length === 1 ? '' : 's'} as .ics (import directly into Google Calendar Settings → Import & export).`
+    );
+  };
+
+  const handleImportIcs = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setStatusNote(null);
+    setBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = parseIcsEvents(text);
+      if (parsed.length === 0) {
+        setErrorMsg('No calendar events found in this .ics file.');
+        return;
+      }
+      let addedCount = 0;
+      for (const item of parsed.slice(0, 60)) {
+        const key = `${item.date}|${item.title.toLowerCase().trim()}`;
+        if (appliedKeySet.has(key)) continue;
+        await onCreateProductivity({
+          title: item.title,
+          category: /hack/i.test(item.title) ? 'hackathon' : 'coding',
+          date: item.date,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          completed: item.completed,
+          priority: 'medium',
+          notes: item.notes ? `${item.notes} [ICS]`.slice(0, 390) : '[ICS]',
+        });
+        addedCount++;
+      }
+      setStatusNote(
+        addedCount > 0
+          ? `Imported ${addedCount} event${addedCount === 1 ? '' : 's'} from Google Calendar (.ics).`
+          : 'All events in this .ics file are already in your AttendWise schedule.'
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to parse .ics calendar file.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const thisMonthPrefix = engineInput.referenceDate.slice(0, 7);
   const thisMonthEvents = discoveredEvents.filter(
     (e) => (e.monthBucket || (e.date.slice(0, 7) === thisMonthPrefix ? 'this_month' : 'next_month')) === 'this_month'
@@ -435,25 +582,38 @@ export function ProductivityView({
 
   return (
     <div className="space-y-6">
-      {/* Header + Google Calendar Two-Way Sync Control */}
+      {/* Header + Gmail & Google Calendar Two-Way Sync Control */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold font-display text-ink tracking-tight">
             Productivity &amp; Free-Day Planner
           </h1>
           <p className="text-xs text-muted mt-0.5">
-            Protects 1-credit courses, labs, and your ≥75% minimum threshold while syncing two-way with Google Calendar.
+            Protects 1-credit courses, labs, and your ≥75% minimum threshold while syncing with Gmail and Google Calendar.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {calendarConnected ? (
             <>
               <span className="text-xs text-safe font-medium inline-flex items-center gap-1.5">
                 <CalendarCheck className="w-3.5 h-3.5" />
-                Google Calendar connected
+                Gmail &amp; Calendar connected
                 {lastCalendarSyncAt ? ` · Synced ${lastCalendarSyncAt}` : ''}
               </span>
+              <button
+                type="button"
+                disabled={emailScanBusy}
+                onClick={() => void onScanEmails()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+              >
+                {emailScanBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Mail className="w-3.5 h-3.5" />
+                )}
+                {emailScanBusy ? 'Scanning Emails…' : 'Scan Emails & Fix Schedule'}
+              </button>
               <button
                 type="button"
                 disabled={syncingCalendar}
@@ -461,7 +621,7 @@ export function ProductivityView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium aw-btn-3d-secondary text-ink disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingCalendar ? 'animate-spin' : ''}`} />
-                {syncingCalendar ? 'Syncing…' : 'Sync Now (Two-Way)'}
+                {syncingCalendar ? 'Syncing…' : 'Sync Calendar'}
               </button>
             </>
           ) : (
@@ -470,10 +630,34 @@ export function ProductivityView({
               onClick={onConnectGoogleCalendar}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold aw-btn-3d whitespace-nowrap"
             >
-              <Calendar className="w-3.5 h-3.5" />
-              Connect Google Calendar
+              <Mail className="w-3.5 h-3.5" />
+              Connect Gmail &amp; Calendar
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={handleExportIcs}
+            title="Download .ics file to import into Google Calendar without OAuth"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium aw-btn-3d-secondary text-ink whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export .ics
+          </button>
+
+          <label
+            title="Import a Google Calendar .ics export into AttendWise"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium aw-btn-3d-secondary text-ink cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Import .ics
+            <input
+              type="file"
+              accept=".ics,text/calendar"
+              className="hidden"
+              onChange={handleImportIcs}
+            />
+          </label>
         </div>
       </div>
 
@@ -483,9 +667,44 @@ export function ProductivityView({
         </div>
       )}
 
+      {emailError && (
+        <div className="p-3.5 text-xs bg-warn-soft border border-warn/40 rounded-md flex flex-wrap items-center justify-between gap-2">
+          <span className="text-ink">{emailError}</span>
+          <button
+            type="button"
+            onClick={onConnectGoogleCalendar}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold aw-btn-3d"
+          >
+            <RefreshCw className="w-3 h-3" />
+            Reconnect Gmail &amp; Calendar
+          </button>
+        </div>
+      )}
+
       {calendarError && (
-        <div className="p-3 text-xs text-crit bg-crit-soft border border-crit/30 rounded-md">
-          {calendarError}
+        <div className="p-3.5 text-xs bg-warn-soft border border-warn/40 rounded-md space-y-2">
+          <div className="font-semibold text-ink">
+            Google Workspace OAuth popup couldn&apos;t complete
+          </div>
+          <p className="text-muted leading-relaxed">{calendarError}</p>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={onConnectGoogleCalendar}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold aw-btn-3d"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Try Another Gmail / Retry
+            </button>
+            <button
+              type="button"
+              onClick={handleExportIcs}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
+            >
+              <Download className="w-3 h-3" />
+              Download .ics for Google Calendar
+            </button>
+          </div>
         </div>
       )}
 
@@ -494,6 +713,224 @@ export function ProductivityView({
           {statusNote || calendarSyncMessage}
         </div>
       )}
+
+      {/* Email Schedule Tracker & Auto-Fixer */}
+      <div className="aw-card-3d p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-ink flex items-center gap-2">
+              <Mail className="w-4 h-4 text-accent" />
+              Gmail Email Tracker &amp; Schedule Fixer
+            </h2>
+            <p className="text-xs text-muted">
+              Tracks your event confirmations, hackathon invites, interviews, deadlines, and cancellations in Gmail and fixes your schedule without risking 1-credit classes, labs, or 75% attendance.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={emailScanBusy}
+            onClick={() => void onScanEmails()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold aw-btn-3d shrink-0 disabled:opacity-50"
+          >
+            {emailScanBusy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Mail className="w-3.5 h-3.5" />
+            )}
+            {emailScanBusy
+              ? 'Scanning Gmail…'
+              : calendarConnected
+              ? 'Scan Emails & Propose Fixes'
+              : 'Connect Gmail & Scan Inbox'}
+          </button>
+        </div>
+
+        {!emailAnalysis ? (
+          <div className="p-3.5 rounded-md bg-subtle/60 border border-rule text-xs text-muted">
+            {calendarConnected
+              ? 'Click "Scan Emails & Propose Fixes" to inspect your recent inbox for registrations, invites, deadlines, or cancellations and fix conflicting productivity tasks.'
+              : 'Connect Gmail & Calendar to let AttendWise read your recent registrations, invites, and cancellations and propose safe schedule updates for your approval.'}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-subtle/70 border border-rule rounded-md px-3.5 py-2.5">
+              <span className="text-ink font-medium">{emailAnalysis.summary}</span>
+              <span className="font-mono text-[11px] text-muted">
+                {emailAnalysis.scannedCount} scanned · {emailAnalysis.relevantCount} matched
+                {lastEmailScanAt ? ` · ${lastEmailScanAt}` : ''}
+              </span>
+            </div>
+
+            {emailAnalysis.findings.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  Tracked Emails ({emailAnalysis.findings.length})
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {emailAnalysis.findings.slice(0, 6).map((f) => (
+                    <div
+                      key={f.emailId}
+                      className="p-3 rounded-md border border-rule bg-surface space-y-1 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold text-ink line-clamp-1">
+                          {f.eventTitle || f.subject}
+                        </span>
+                        <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0">
+                          {f.emailType}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted truncate">{f.from}</div>
+                      <div className="text-[11px] font-mono text-muted">
+                        {f.extractedDate} · {f.extractedStartTime}–{f.extractedEndTime}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] text-muted line-clamp-1">{f.statusSummary}</span>
+                        {f.link && (
+                          <a
+                            href={f.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline shrink-0"
+                          >
+                            Open
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {emailAnalysis.proposedFixes.length > 0 && (
+              <div className="space-y-2.5 pt-1 border-t border-rule">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Review &amp; Confirm Schedule Fixes ({emailAnalysis.proposedFixes.length})
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alsoSyncEmailFixesToGcal}
+                      onChange={(e) => setAlsoSyncEmailFixesToGcal(e.target.checked)}
+                      className="rounded border-rule"
+                    />
+                    Also queue added blocks to Google Calendar
+                  </label>
+                </div>
+
+                <div className="space-y-2">
+                  {emailAnalysis.proposedFixes.map((fx) => {
+                    const checked = !uncheckedFixIds.has(fx.id);
+                    const actionLabel =
+                      fx.type === 'cancel_existing'
+                        ? 'Delete Cancelled'
+                        : fx.type === 'reschedule'
+                        ? 'Reschedule'
+                        : 'Add to Schedule';
+                    const badgeColor =
+                      fx.type === 'cancel_existing'
+                        ? 'bg-crit-soft text-crit'
+                        : fx.type === 'reschedule'
+                        ? 'bg-warn-soft text-warn'
+                        : 'bg-safe-soft text-safe';
+                    return (
+                      <div
+                        key={fx.id}
+                        className="p-3 rounded-md border border-rule bg-surface flex items-start justify-between gap-3 text-xs"
+                      >
+                        <label className="flex items-start gap-2.5 min-w-0 cursor-pointer flex-1">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              setUncheckedFixIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(fx.id)) next.delete(fx.id);
+                                else next.add(fx.id);
+                                return next;
+                              });
+                            }}
+                            className="mt-1 rounded border-rule shrink-0"
+                          />
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${badgeColor}`}>
+                                {actionLabel}
+                              </span>
+                              <span className="font-semibold text-ink">{fx.title}</span>
+                              <span className="font-mono text-[11px] text-muted">
+                                {fx.date} · {fx.startTime}–{fx.endTime}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-muted">
+                              {fx.reason} <span className="text-safe font-medium">· {fx.attendanceNote}</span>
+                            </p>
+                            {fx.conflictWarning && (
+                              <p className="text-[11px] text-crit font-medium">
+                                Warning: {fx.conflictWarning}
+                              </p>
+                            )}
+                          </div>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => onDismissEmailFix(fx.id)}
+                          title="Delete / ignore this proposed fix"
+                          aria-label="Delete proposed fix"
+                          className="p-1 text-muted hover:text-crit shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={
+                      applyingFixes ||
+                      emailAnalysis.proposedFixes.filter((fx) => !uncheckedFixIds.has(fx.id)).length === 0
+                    }
+                    onClick={async () => {
+                      const chosen = emailAnalysis.proposedFixes.filter(
+                        (fx) => !uncheckedFixIds.has(fx.id)
+                      );
+                      if (chosen.length === 0) return;
+                      setApplyingFixes(true);
+                      setErrorMsg(null);
+                      try {
+                        await onApplyEmailFixes(chosen, alsoSyncEmailFixesToGcal);
+                        setStatusNote(
+                          `Applied ${chosen.length} email schedule fix${chosen.length === 1 ? '' : 'es'} while keeping your 1-credit, lab, and ≥75% rules protected.`
+                        );
+                      } catch (err: unknown) {
+                        setErrorMsg(
+                          err instanceof Error ? err.message : 'Failed to apply schedule fixes.'
+                        );
+                      } finally {
+                        setApplyingFixes(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold aw-btn-3d disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {applyingFixes
+                      ? 'Applying Fixes…'
+                      : `Confirm & Apply Selected Fixes (${
+                          emailAnalysis.proposedFixes.filter((fx) => !uncheckedFixIds.has(fx.id)).length
+                        })`}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* 1. Rule-Protected 21-Day Availability Explorer */}
       <div className="aw-card-3d p-5 space-y-4">
@@ -788,7 +1225,7 @@ export function ProductivityView({
                 Live Evening Events (This Month &amp; Next Month)
               </h2>
               <p className="text-xs text-muted">
-                Searches live web listings with direct registration links and marks your schedule when you apply.
+                Browse events and open registration links first — click &ldquo;I Applied — Mark Going&rdquo; only after you actually apply.
               </p>
             </div>
             <Sparkles className="w-4 h-4 text-warn shrink-0" />
@@ -955,9 +1392,10 @@ export function ProductivityView({
                         {grp.label} ({grp.items.length})
                       </div>
                       {grp.items.map((ev, idx) => {
-                        const isGoing = appliedKeySet.has(
-                          `${ev.date}|${ev.title.toLowerCase().trim()}`
-                        );
+                        const evKey = `${ev.date}|${ev.title.toLowerCase().trim()}`;
+                        const matchedProd = appliedEventMap.get(evKey);
+                        const isGoing = Boolean(matchedProd) || appliedKeySet.has(evKey);
+                        const wasLinkOpened = openedApplyKeys.has(evKey);
                         const daySafety = freeDayMap.get(ev.date);
                         return (
                           <div
@@ -978,24 +1416,52 @@ export function ProductivityView({
                                   </span>
                                 </div>
                               </div>
-                              {daySafety && (
-                                <span
-                                  className={`text-[11px] font-medium whitespace-nowrap ${
-                                    daySafety.eligibleForProductivityLeave
-                                      ? 'text-safe'
-                                      : 'text-warn'
-                                  }`}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {daySafety && (
+                                  <span
+                                    className={`text-[11px] font-medium whitespace-nowrap ${
+                                      daySafety.eligibleForProductivityLeave
+                                        ? 'text-safe'
+                                        : 'text-warn'
+                                    }`}
+                                  >
+                                    {daySafety.eligibleForProductivityLeave
+                                      ? 'Day Safe'
+                                      : 'Evening After Class'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDiscoveredEvents((prev) =>
+                                      prev.filter(
+                                        (item) =>
+                                          !(
+                                            item.date === ev.date &&
+                                            item.title === ev.title &&
+                                            item.applyUrl === ev.applyUrl
+                                          )
+                                      )
+                                    )
+                                  }
+                                  title="Dismiss event card"
+                                  aria-label="Dismiss event card"
+                                  className="p-1 text-muted hover:text-crit rounded"
                                 >
-                                  {daySafety.eligibleForProductivityLeave
-                                    ? 'Day Safe'
-                                    : 'Evening After Class'}
-                                </span>
-                              )}
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
 
                             {ev.description && (
                               <p className="text-xs text-muted leading-relaxed">
                                 {ev.description}
+                              </p>
+                            )}
+
+                            {wasLinkOpened && !isGoing && (
+                              <p className="text-[11px] text-accent">
+                                Registration page opened — click &ldquo;I Applied — Mark Going&rdquo; only if you submitted it.
                               </p>
                             )}
 
@@ -1005,9 +1471,11 @@ export function ProductivityView({
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 onClick={() => {
-                                  if (!isGoing) {
-                                    void handleApplyAndMarkGoing(ev);
-                                  }
+                                  setOpenedApplyKeys((prev) => {
+                                    const next = new Set(prev);
+                                    next.add(evKey);
+                                    return next;
+                                  });
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-accent-ink bg-accent hover:bg-accent-hover rounded"
                               >
@@ -1017,7 +1485,7 @@ export function ProductivityView({
                               <button
                                 type="button"
                                 disabled={busy || isGoing}
-                                onClick={() => handleApplyAndMarkGoing(ev)}
+                                onClick={() => void handleApplyAndMarkGoing(ev)}
                                 className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border ${
                                   isGoing
                                     ? 'bg-safe-soft border-safe/35 text-safe cursor-default'
@@ -1027,6 +1495,22 @@ export function ProductivityView({
                                 <Check className="w-3 h-3" />
                                 {isGoing ? 'Going (Saved)' : 'I Applied — Mark Going'}
                               </button>
+                              {isGoing && matchedProd && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    runAction(async () => {
+                                      await onDeleteProductivity(matchedProd.id);
+                                      setStatusNote(`Removed "${ev.title}" from your Going schedule.`);
+                                    }, 'Failed to delete Going event.')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-crit-soft border border-crit/30 text-crit hover:opacity-90 rounded disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Delete
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1044,6 +1528,21 @@ export function ProductivityView({
                                 <Calendar className="w-3 h-3 text-accent" />
                                 Add to Google Calendar
                               </button>
+                              <a
+                                href={buildGoogleCalendarTemplateUrl({
+                                  title: ev.title,
+                                  date: ev.date,
+                                  startTime: ev.startTime || '18:00',
+                                  endTime: ev.endTime || '20:30',
+                                  description: `${ev.description || ''}\nApply / Info: ${ev.applyUrl}`.trim(),
+                                })}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-surface border border-rule text-accent hover:bg-subtle rounded"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                Open in GCal
+                              </a>
                             </div>
                           </div>
                         );
@@ -1301,6 +1800,22 @@ export function ProductivityView({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={buildGoogleCalendarTemplateUrl({
+                          title: ev.title,
+                          date: ev.date,
+                          startTime: ev.startTime,
+                          endTime: ev.endTime,
+                          description: ev.notes,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open pre-filled event in Google Calendar (works for any Gmail)"
+                        aria-label="Open pre-filled event in Google Calendar"
+                        className="p-1.5 text-muted hover:text-accent rounded"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
                       <button
                         type="button"
                         onClick={() =>
@@ -1329,8 +1844,8 @@ export function ProductivityView({
                                 }
                           )
                         }
-                        title={linkedGcal ? 'Update in Google Calendar' : 'Add to Google Calendar'}
-                        aria-label={linkedGcal ? 'Update in Google Calendar' : 'Add to Google Calendar'}
+                        title={linkedGcal ? 'Update in Google Calendar' : 'Sync to Google Calendar API'}
+                        aria-label={linkedGcal ? 'Update in Google Calendar' : 'Sync to Google Calendar API'}
                         className="p-1.5 text-muted hover:text-accent rounded"
                       >
                         <Calendar className="w-3.5 h-3.5" />

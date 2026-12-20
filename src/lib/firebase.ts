@@ -8,14 +8,21 @@ import {
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const CALENDAR_SCOPES = ['https://www.googleapis.com/auth/calendar.events'] as const;
+export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/gmail.readonly',
+] as const;
+export const CALENDAR_SCOPES = WORKSPACE_SCOPES;
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 void setPersistence(auth, browserSessionPersistence).catch(() => {
   // Fallback to default persistence if restricted by browser privacy mode
 });
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-attendwise-d328511a-e05e-4003-9be0-0ddbc006384f';
+export const db = getFirestore(app, firestoreDatabaseId);
 
 export enum OperationType {
   CREATE = 'create',

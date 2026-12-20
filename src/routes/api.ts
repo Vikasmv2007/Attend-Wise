@@ -6,11 +6,13 @@ import {
   DEFAULT_NOTIFICATION_PREFS,
 } from '../db/schema.ts';
 import {
+  analyzeEmailsAndFixSchedule,
   GeminiServiceError,
   parseAbsencePlanText,
   parseAcademicCalendarDocument,
   parseTimetableDocument,
   runProductivityAgent,
+  type ScannedEmailInput,
   searchUpcomingEvents,
 } from '../lib/gemini.ts';
 import {
@@ -1454,6 +1456,112 @@ apiRouter.post('/productivity/search-events', aiParseRateLimiter, async (req: Au
     }
     console.error('Live event search error:', error);
     res.status(500).json({ error: 'Failed to search live events' });
+  }
+});
+
+apiRouter.post('/productivity/sync-emails', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const b = isPlainObject(req.body) ? req.body : {};
+    const referenceDate = isISODate(b.referenceDate)
+      ? b.referenceDate
+      : new Date().toISOString().slice(0, 10);
+
+    if (!Array.isArray(b.emails)) {
+      return res.status(400).json({ error: 'Missing scanned email list.' });
+    }
+
+    const sanitizedEmails: ScannedEmailInput[] = b.emails
+      .slice(0, 35)
+      .filter((item): item is Record<string, unknown> => isPlainObject(item) && typeof item.id === 'string')
+      .map((item) => ({
+        id: String(item.id).slice(0, 120),
+        subject: String(item.subject || '(No Subject)').slice(0, 220),
+        from: String(item.from || '').slice(0, 160),
+        date: String(item.date || '').slice(0, 80),
+        isoDate: typeof item.isoDate === 'string' ? item.isoDate.slice(0, 20) : undefined,
+        snippet: String(item.snippet || '').slice(0, 300),
+        bodyExcerpt: String(item.bodyExcerpt || item.snippet || '').slice(0, 950),
+        links: Array.isArray(item.links)
+          ? item.links
+              .filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u))
+              .slice(0, 5)
+          : [],
+      }));
+
+    const snapshot = isPlainObject(b.workspaceSnapshot) ? b.workspaceSnapshot : null;
+    const workspace = snapshot
+      ? {
+          subjects: Array.isArray(snapshot.subjects) ? (snapshot.subjects as Subject[]) : [],
+          timetableSlots: Array.isArray(snapshot.timetableSlots)
+            ? (snapshot.timetableSlots as TimetableSlot[])
+            : [],
+          academicEvents: Array.isArray(snapshot.academicEvents)
+            ? (snapshot.academicEvents as AcademicEvent[])
+            : [],
+          attendanceRecords: Array.isArray(snapshot.attendanceRecords)
+            ? (snapshot.attendanceRecords as AttendanceRecord[])
+            : [],
+          plannedAbsences: Array.isArray(snapshot.plannedAbsences)
+            ? (snapshot.plannedAbsences as PlannedAbsence[])
+            : [],
+          productivityEvents: Array.isArray(snapshot.productivityEvents)
+            ? (snapshot.productivityEvents as ProductivityEvent[])
+            : [],
+          profile: isPlainObject(snapshot.profile)
+            ? {
+                workingDays: Array.isArray(snapshot.profile.workingDays)
+                  ? snapshot.profile.workingDays.map(Number)
+                  : [1, 2, 3, 4, 5],
+                defaultMinAttendance: Number(snapshot.profile.defaultMinAttendance) || 75,
+                semesterStartDate: String(snapshot.profile.semesterStartDate || ''),
+                semesterEndDate: String(snapshot.profile.semesterEndDate || ''),
+              }
+            : null,
+        }
+      : await repo.getUserWorkspace(req.dbUser!.id);
+
+    const engineInput: EngineInput = {
+      subjects: workspace.subjects,
+      timetableSlots: workspace.timetableSlots,
+      academicEvents: workspace.academicEvents,
+      attendanceRecords: workspace.attendanceRecords,
+      plannedAbsences: workspace.plannedAbsences,
+      workingDays: workspace.profile?.workingDays || [1, 2, 3, 4, 5],
+      defaultMinAttendance: Math.max(75, workspace.profile?.defaultMinAttendance || 75),
+      semesterStartDate: workspace.profile?.semesterStartDate || '',
+      semesterEndDate: workspace.profile?.semesterEndDate || '',
+      referenceDate,
+    };
+
+    const upcomingDays = findProductivityDays(engineInput, workspace.productivityEvents, 60);
+    const analysis = await analyzeEmailsAndFixSchedule({
+      emails: sanitizedEmails,
+      referenceDate,
+      defaultMinAttendance: engineInput.defaultMinAttendance,
+      upcomingDays,
+      existingProductivity: workspace.productivityEvents.map((p) => ({
+        id: p.id,
+        title: p.title,
+        category: p.category,
+        date: p.date,
+        startTime: p.startTime,
+        endTime: p.endTime,
+        priority: (p.priority === 'high' || p.priority === 'low' ? p.priority : 'medium') as
+          | 'low'
+          | 'medium'
+          | 'high',
+        notes: p.notes,
+        completed: p.completed,
+      })),
+    });
+
+    res.json(analysis);
+  } catch (error: unknown) {
+    if (error instanceof GeminiServiceError) {
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
+    }
+    console.error('Email sync analysis error:', error);
+    res.status(500).json({ error: 'Failed to analyze emails for schedule updates' });
   }
 });
 

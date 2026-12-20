@@ -101,6 +101,9 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
     return `Your browser blocked the ${contextLabel} popup. Please allow popups for this site and try again.`;
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    if (contextLabel === 'Google Calendar & Gmail connection') {
+      return 'Google Calendar & Gmail authorization did not finish. If Google showed "Access blocked: has not completed the Google verification process", select your project-owner Gmail (or add that Gmail under Google Cloud Console → OAuth consent screen → Test users) — or use Direct Google Calendar links / .ics export below.';
+    }
     return `${contextLabel} was cancelled before completion. Note: if Google showed "Access blocked: has not completed the Google verification process", add this Gmail under Google Cloud Console → OAuth consent screen → Test users (or use Email & Password).`;
   }
   if (code === 'auth/network-request-failed') {
@@ -334,7 +337,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const accessToken = credential?.accessToken || null;
       if (!accessToken) {
         setCalendarError(
-          'Google sign-in completed, but Google Calendar permission was not granted. Please grant calendar access when prompted.'
+          'Google sign-in completed, but Calendar & Gmail permissions were not granted. Please approve access when prompted.'
         );
         return null;
       }
@@ -344,7 +347,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setCalendarTokenInMemory(accessToken);
       return accessToken;
     } catch (err: unknown) {
-      setCalendarError(classifyFirebaseAuthError(err, 'Google Calendar connection'));
+      setCalendarError(classifyFirebaseAuthError(err, 'Google Calendar & Gmail connection'));
       return null;
     }
   }, [setCalendarTokenInMemory]);

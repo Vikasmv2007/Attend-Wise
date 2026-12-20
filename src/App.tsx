@@ -6,6 +6,7 @@ import {
   Calendar,
   CalendarOff,
   Check,
+  ExternalLink,
   Eye,
   EyeOff,
   Home,
@@ -78,17 +79,24 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { CalendarView } from './components/CalendarView.tsx';
 import { AttendanceView } from './components/AttendanceView.tsx';
 import { AbsencePlannerView } from './components/AbsencePlannerView.tsx';
-import { GoogleCalendarSyncRequest, ProductivityView } from './components/ProductivityView.tsx';
+import {
+  EmailSyncAnalysisPayload,
+  GoogleCalendarSyncRequest,
+  ProductivityView,
+  ProposedScheduleFixItem,
+} from './components/ProductivityView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { ThemeToggle } from './components/ThemeToggle.tsx';
 import {
+  buildGoogleCalendarTemplateUrl,
   createGoogleCalendarEvent,
   GoogleCalendarAuthError,
   GoogleCalendarEventItem,
   listGoogleCalendarEvents,
   updateGoogleCalendarEvent,
 } from './lib/googleCalendar.ts';
+import { fetchRecentScheduleEmails, GmailAuthError } from './lib/gmail.ts';
 
 type NavTab =
   | 'dashboard'
@@ -192,7 +200,7 @@ function AttendWiseShell() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [verifyingBusy, setVerifyingBusy] = useState(false);
 
-  // Two-way Google Calendar sync state
+  // Two-way Google Calendar + Gmail schedule sync state
   const [googleCalendarEvents, setGoogleCalendarEvents] = useState<GoogleCalendarEventItem[]>([]);
   const [syncingCalendar, setSyncingCalendar] = useState(false);
   const [lastCalendarSyncAt, setLastCalendarSyncAt] = useState<string | null>(null);
@@ -200,6 +208,10 @@ function AttendWiseShell() {
   const [pendingCalendarRequest, setPendingCalendarRequest] =
     useState<GoogleCalendarSyncRequest | null>(null);
   const [confirmingCalendarWrite, setConfirmingCalendarWrite] = useState(false);
+  const [emailScanBusy, setEmailScanBusy] = useState(false);
+  const [lastEmailScanAt, setLastEmailScanAt] = useState<string | null>(null);
+  const [emailAnalysis, setEmailAnalysis] = useState<EmailSyncAnalysisPayload | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const workspaceRef = useRef<WorkspacePayload | null>(null);
   workspaceRef.current = workspace;
   const autoSyncedTokenRef = useRef<string | null>(null);
@@ -269,6 +281,9 @@ function AttendWiseShell() {
       setGoogleCalendarEvents([]);
       setLastCalendarSyncAt(null);
       setCalendarSyncMessage(null);
+      setEmailAnalysis(null);
+      setLastEmailScanAt(null);
+      setEmailError(null);
       setLocationPrompt(null);
       setLocationTrackingStatus(null);
       setAuthPassword('');
@@ -576,6 +591,153 @@ function AttendWiseShell() {
     syncWithGoogleCalendar,
     clearGoogleCalendarToken,
   ]);
+
+  const handleScanEmails = useCallback(async () => {
+    setEmailError(null);
+    setEmailScanBusy(true);
+    try {
+      let token = googleAccessToken;
+      if (!token) {
+        token = await connectGoogleCalendar();
+      }
+      if (!token) {
+        return;
+      }
+
+      const emails = await fetchRecentScheduleEmails(token, 24);
+      const snap = workspaceRef.current;
+      const analysis = await apiRequest<EmailSyncAnalysisPayload>(
+        '/api/productivity/sync-emails',
+        getToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            emails,
+            referenceDate: todayDate,
+            ...(useFirestore && snap
+              ? {
+                  workspaceSnapshot: {
+                    profile: snap.profile,
+                    subjects: snap.subjects,
+                    timetableSlots: snap.timetableSlots,
+                    academicEvents: snap.academicEvents,
+                    attendanceRecords: snap.attendanceRecords,
+                    plannedAbsences: snap.plannedAbsences,
+                    productivityEvents: snap.productivityEvents,
+                  },
+                }
+              : {}),
+          }),
+        }
+      );
+
+      setEmailAnalysis(analysis);
+      setLastEmailScanAt(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      );
+    } catch (err: unknown) {
+      if (err instanceof GmailAuthError) {
+        clearGoogleCalendarToken();
+      }
+      setEmailError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to scan Gmail messages right now.'
+      );
+    } finally {
+      setEmailScanBusy(false);
+    }
+  }, [
+    googleAccessToken,
+    connectGoogleCalendar,
+    getToken,
+    todayDate,
+    useFirestore,
+    clearGoogleCalendarToken,
+  ]);
+
+  const handleApplyEmailFixes = useCallback(
+    async (selectedFixes: ProposedScheduleFixItem[], syncToCalendar: boolean) => {
+      if (selectedFixes.length === 0) return;
+      let firstAddedForCalendar: GoogleCalendarSyncRequest | null = null;
+
+      for (const fx of selectedFixes) {
+        if (fx.type === 'cancel_existing' && fx.targetProductivityId) {
+          if (useFirestore && user) {
+            await deleteFirestoreProductivityEvent(user.uid, fx.targetProductivityId);
+          } else {
+            await apiRequest(`/api/productivity/${fx.targetProductivityId}`, getToken, {
+              method: 'DELETE',
+            });
+          }
+        } else if (fx.type === 'reschedule' && fx.targetProductivityId) {
+          await saveProductivityUpdate(fx.targetProductivityId, {
+            date: fx.date,
+            startTime: fx.startTime,
+            endTime: fx.endTime,
+            priority: fx.priority,
+            notes: fx.notes,
+          });
+        } else if (fx.type === 'add') {
+          const created = await createProductivityItem({
+            title: fx.title,
+            category: fx.category,
+            date: fx.date,
+            startTime: fx.startTime,
+            endTime: fx.endTime,
+            completed: false,
+            priority: fx.priority,
+            notes: fx.notes,
+          });
+          if (syncToCalendar && !firstAddedForCalendar) {
+            firstAddedForCalendar = {
+              mode: 'create',
+              title: created.title,
+              date: created.date,
+              startTime: created.startTime,
+              endTime: created.endTime,
+              description: created.notes,
+              attendwiseProdId: created.id,
+            };
+          }
+        }
+      }
+
+      await fetchWorkspace();
+      const appliedSet = new Set(selectedFixes.map((f) => f.id));
+      setEmailAnalysis((prev) =>
+        prev
+          ? {
+              ...prev,
+              proposedFixes: prev.proposedFixes.filter((f) => !appliedSet.has(f.id)),
+            }
+          : prev
+      );
+
+      if (firstAddedForCalendar) {
+        setPendingCalendarRequest(firstAddedForCalendar);
+      }
+    },
+    [
+      useFirestore,
+      user,
+      getToken,
+      saveProductivityUpdate,
+      createProductivityItem,
+      fetchWorkspace,
+    ]
+  );
+
+  const handleDismissEmailFix = useCallback((fixId: string) => {
+    setEmailAnalysis((prev) =>
+      prev
+        ? {
+            ...prev,
+            proposedFixes: prev.proposedFixes.filter((f) => f.id !== fixId),
+          }
+        : prev
+    );
+  }, []);
 
   const handleEnterDemo = useCallback(async () => {
     setShowLanding(false);
@@ -2151,6 +2313,13 @@ function AttendWiseShell() {
               lastCalendarSyncAt={lastCalendarSyncAt}
               calendarError={calendarError}
               calendarSyncMessage={calendarSyncMessage}
+              emailScanBusy={emailScanBusy}
+              lastEmailScanAt={lastEmailScanAt}
+              emailAnalysis={emailAnalysis}
+              emailError={emailError}
+              onScanEmails={handleScanEmails}
+              onApplyEmailFixes={handleApplyEmailFixes}
+              onDismissEmailFix={handleDismissEmailFix}
               onConnectGoogleCalendar={handleConnectGoogleCalendar}
               onSyncGoogleCalendar={() => syncWithGoogleCalendar()}
               onRequestGoogleCalendarSync={(req) => setPendingCalendarRequest(req)}
@@ -2386,19 +2555,41 @@ function AttendWiseShell() {
 
             {!calendarConnected && (
               <p className="text-[11px] text-warn">
-                Confirming will open a Google sign-in popup to authorize Google Calendar access first.
+                Confirming via API opens a Google authorization popup (available to your owner/tester Gmail accounts), or use &ldquo;Open in Google Calendar&rdquo; below to add it directly on any Gmail account without OAuth setup.
               </p>
             )}
 
-            <div className="flex justify-end gap-2 pt-1">
+            {calendarError && (
+              <div className="p-2.5 text-[11px] text-crit bg-crit-soft border border-crit/30 rounded-md">
+                {calendarError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={confirmingCalendarWrite}
                 onClick={() => setPendingCalendarRequest(null)}
-                className="px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
+                className="px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
               >
                 Cancel
               </button>
+              <a
+                href={buildGoogleCalendarTemplateUrl({
+                  title: pendingCalendarRequest.title,
+                  date: pendingCalendarRequest.date,
+                  startTime: pendingCalendarRequest.startTime,
+                  endTime: pendingCalendarRequest.endTime,
+                  description: pendingCalendarRequest.description,
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setPendingCalendarRequest(null)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-accent bg-accent-soft border border-accent/30 hover:bg-accent-soft/80 rounded-md"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open in Google Calendar
+              </a>
               <button
                 type="button"
                 disabled={confirmingCalendarWrite}
