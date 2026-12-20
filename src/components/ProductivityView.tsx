@@ -72,11 +72,13 @@ interface DiscoveredEventItem {
   date: string;
   startTime: string;
   endTime: string;
-  location: string;
+  location?: string;
+  venue?: string;
   category: 'hackathon' | 'coding' | 'project' | 'learning';
   applyUrl: string;
   description: string;
-  monthBucket: 'this_month' | 'next_month';
+  monthBucket?: 'this_month' | 'next_month';
+  monthLabel?: string;
 }
 
 interface Props {
@@ -107,7 +109,8 @@ interface Props {
     location: string;
   }) => Promise<{
     events: DiscoveredEventItem[];
-    groundingSources: Array<{ title: string; url: string }>;
+    groundingSources?: Array<{ title?: string; url: string }>;
+    sources?: Array<{ title?: string; url: string }>;
     note?: string;
   }>;
   onMarkSafeLeave: (date: string, reason: string) => Promise<void>;
@@ -311,6 +314,18 @@ export function ProductivityView({
         pendingCalendarSyncs: result.pendingCalendarSyncs,
       };
       setChatMessages((prev) => [...prev, assistantMsg]);
+      if (result.pendingCalendarSyncs && result.pendingCalendarSyncs.length > 0) {
+        const firstSync = result.pendingCalendarSyncs[0];
+        onRequestGoogleCalendarSync({
+          mode: 'create',
+          title: firstSync.title,
+          date: firstSync.date,
+          startTime: firstSync.startTime,
+          endTime: firstSync.endTime,
+          description: firstSync.notes,
+          attendwiseProdId: firstSync.productivityId,
+        });
+      }
     } catch (err: unknown) {
       setChatMessages((prev) => [
         ...prev,
@@ -339,8 +354,21 @@ export function ProductivityView({
         topic: eventTopic.trim() || 'tech hackathons and developer meetups',
         location: eventLocation.trim() || 'Online',
       });
-      setDiscoveredEvents(res.events || []);
-      setGroundingSources(res.groundingSources || []);
+      const thisMonthPrefix = engineInput.referenceDate.slice(0, 7);
+      const normalizedEvents: DiscoveredEventItem[] = (res.events || []).map((ev) => ({
+        ...ev,
+        location: (ev.location || ev.venue || 'Online').trim(),
+        monthBucket:
+          ev.monthBucket ||
+          (ev.date?.slice(0, 7) === thisMonthPrefix ? 'this_month' : 'next_month'),
+      }));
+      const rawSources = res.groundingSources || res.sources || [];
+      setDiscoveredEvents(normalizedEvents);
+      setGroundingSources(
+        rawSources
+          .filter((s) => Boolean(s?.url))
+          .map((s) => ({ title: s.title || s.url, url: s.url }))
+      );
       setEventSearchNote(res.note || null);
       setHasSearchedEvents(true);
     } catch (err: unknown) {
@@ -351,11 +379,17 @@ export function ProductivityView({
   };
 
   const handleApplyAndMarkGoing = async (ev: DiscoveredEventItem) => {
+    const evKey = `${ev.date}|${ev.title.toLowerCase().trim()}`;
+    if (appliedKeySet.has(evKey)) {
+      setDate(ev.date);
+      return;
+    }
     setErrorMsg(null);
     setStatusNote(null);
     setBusy(true);
     try {
-      const safeNotes = `[Going] Applied via ${ev.applyUrl} · ${ev.location}${
+      const resolvedLocation = ev.location || ev.venue || 'Online';
+      const safeNotes = `[Going] Applied via ${ev.applyUrl} · ${resolvedLocation}${
         ev.description ? ` — ${ev.description}` : ''
       }`.slice(0, 390);
       await onCreateProductivity({
@@ -377,8 +411,13 @@ export function ProductivityView({
     }
   };
 
-  const thisMonthEvents = discoveredEvents.filter((e) => e.monthBucket === 'this_month');
-  const nextMonthEvents = discoveredEvents.filter((e) => e.monthBucket === 'next_month');
+  const thisMonthPrefix = engineInput.referenceDate.slice(0, 7);
+  const thisMonthEvents = discoveredEvents.filter(
+    (e) => (e.monthBucket || (e.date.slice(0, 7) === thisMonthPrefix ? 'this_month' : 'next_month')) === 'this_month'
+  );
+  const nextMonthEvents = discoveredEvents.filter(
+    (e) => (e.monthBucket || (e.date.slice(0, 7) === thisMonthPrefix ? 'this_month' : 'next_month')) === 'next_month'
+  );
   const selectedDayGcalEvents = gcalByDate.get(date) || [];
 
   return (
@@ -834,7 +873,8 @@ export function ProductivityView({
                                 <div className="text-[11px] text-muted font-mono tabular-nums mt-0.5">
                                   {ev.date} · {ev.startTime}–{ev.endTime} ·{' '}
                                   <span className="font-sans">
-                                    {ev.organizer} · {ev.location}
+                                    {ev.organizer ? `${ev.organizer} · ` : ''}
+                                    {ev.location || ev.venue || 'Online'}
                                   </span>
                                 </div>
                               </div>
@@ -864,6 +904,11 @@ export function ProductivityView({
                                 href={ev.applyUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                onClick={() => {
+                                  if (!isGoing) {
+                                    void handleApplyAndMarkGoing(ev);
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-accent-ink bg-accent hover:bg-accent-hover rounded"
                               >
                                 <ExternalLink className="w-3 h-3" />

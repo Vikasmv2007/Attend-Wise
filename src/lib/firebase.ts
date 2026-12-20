@@ -1,5 +1,10 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -7,6 +12,9 @@ export const CALENDAR_SCOPES = ['https://www.googleapis.com/auth/calendar.events
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+void setPersistence(auth, browserSessionPersistence).catch(() => {
+  // Fallback to default persistence if restricted by browser privacy mode
+});
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export enum OperationType {

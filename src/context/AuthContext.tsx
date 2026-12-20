@@ -164,16 +164,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     demoTokenRef.current = null;
     setIsDemoUser(false);
     try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'consent select_account' });
+      const provider = createCalendarAuthProvider();
       const result = await signInWithPopup(auth, provider);
       setEmailVerified(Boolean(result.user.emailVerified));
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        setCalendarTokenInMemory(credential.accessToken);
+      }
       return true;
     } catch (err: unknown) {
       setAuthError(classifyFirebaseAuthError(err, 'Google Sign-Up'));
       return false;
     }
-  }, []);
+  }, [setCalendarTokenInMemory]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<boolean> => {
@@ -215,7 +218,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
       if (!cleanEmail || !password) {
-        setAuthError('Please enter an email address and a password (at least 6 characters).');
+        setAuthError('Please enter an email address and a strong password.');
+        return false;
+      }
+      if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        setAuthError('For account security, password must be at least 8 characters and include both letters and numbers.');
         return false;
       }
       demoTokenRef.current = null;

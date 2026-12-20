@@ -2843,6 +2843,7 @@ You ALWAYS obey the student's strict college attendance strategy:
 2. NEVER recommend taking a productivity leave / skipping classes on any day with a Lab session.
 3. Attendance MUST NEVER drop below ${minFloor}% (especially 75% dismissal threshold). If attendance is uninitialized or below ${minFloor}%, do NOT plan absences — schedule evening/after-class or non-working-day focus blocks instead.
 4. When the student tells you to plan/schedule something (e.g., coding sprint, project block, hackathon, study session, evening focus, marking a subject as 1 credit, or booking a safe leave day), actually emit the concrete action(s) in JSON "actions" so the app executes the plan immediately!
+5. If "syncToGoogleCalendar": true is set, tell the student it is added to their AttendWise schedule and ready in the Google Calendar confirmation dialog (do not claim it was already written before they confirm).
 
 Output ONLY a valid JSON object with:
 - "reply": Conversational, specific answer referencing exact dates, subjects, and attendance safety rules (2-4 concise sentences).
@@ -3015,18 +3016,291 @@ export interface DiscoveredWebEvent {
   startTime: string; // HH:MM
   endTime: string; // HH:MM
   venue: string;
+  location: string;
   organizer: string;
   mode: 'online' | 'in-person' | 'hybrid';
   category: 'hackathon' | 'coding' | 'learning' | 'project';
   applyUrl: string;
   description: string;
   monthLabel: string;
+  monthBucket: 'this_month' | 'next_month';
 }
 
 export interface EventSearchResult {
   events: DiscoveredWebEvent[];
   sources: Array<{ url: string; title?: string }>;
+  groundingSources: Array<{ url: string; title: string }>;
   windowLabel: string;
+  note?: string;
+}
+
+interface RawLiveFeedEvent {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  venue: string;
+  organizer: string;
+  mode: 'online' | 'in-person' | 'hybrid';
+  category: 'hackathon' | 'coding' | 'learning' | 'project';
+  applyUrl: string;
+  description: string;
+  sourceName: string;
+  sourceUrl: string;
+}
+
+function stripHtmlTags(raw: string): string {
+  return (raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseMonthDayRangeEndISO(rangeStr: string, refYear: number): string | null {
+  if (!rangeStr) return null;
+  const parts = rangeStr.split('-').map((s) => s.trim());
+  const candidate = parts[parts.length - 1] || '';
+  const cleaned = candidate.replace(/,/g, '');
+  const dt = new Date(`${cleaned} ${/\b\d{4}\b/.test(cleaned) ? '' : refYear} UTC`);
+  if (Number.isNaN(dt.getTime())) return null;
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+async function fetchLivePublicTechEvents(
+  refDate: string,
+  windowEndISO: string,
+  topicQuery: string,
+  locationQuery: string
+): Promise<{
+  candidates: RawLiveFeedEvent[];
+  sources: Array<{ url: string; title: string }>;
+}> {
+  const candidates: RawLiveFeedEvent[] = [];
+  const sourceMap = new Map<string, string>();
+  const refYear = Number(refDate.slice(0, 4)) || new Date().getUTCFullYear();
+
+  const fetchJson = async (url: string): Promise<unknown | null> => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(url, {
+          headers: { 'User-Agent': 'AttendWise/1.0' },
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return null;
+    }
+  };
+
+  const locWords = locationQuery
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && w !== 'online' && w !== 'global' && w !== 'hybrid');
+  const locSearchParam = locWords[0] ? `&search=${encodeURIComponent(locWords[0])}` : '';
+
+  const [devpostData, gdgGlobalData, gdgLocalData, devfolioData] = await Promise.all([
+    fetchJson('https://devpost.com/api/hackathons?status[]=upcoming&status[]=open'),
+    fetchJson('https://gdg.community.dev/api/event_slim/?status=Live&page_size=30'),
+    locSearchParam
+      ? fetchJson(`https://gdg.community.dev/api/event_slim/?status=Live&page_size=20${locSearchParam}`)
+      : Promise.resolve(null),
+    fetchJson('https://api.devfolio.co/api/hackathons?filter=application_open&page=1&limit=20'),
+  ]);
+
+  // 1. Parse Devpost Hackathons
+  if (devpostData && typeof devpostData === 'object') {
+    const list = (devpostData as { hackathons?: Array<Record<string, unknown>> }).hackathons || [];
+    if (list.length > 0) {
+      sourceMap.set('https://devpost.com/hackathons', 'Devpost Upcoming Hackathons');
+    }
+    for (const h of list) {
+      const title = String(h.title || '').trim();
+      const applyUrl = String(h.url || '').trim();
+      if (!title || !/^https?:\/\//i.test(applyUrl)) continue;
+      const period = String(h.submission_period_dates || '');
+      const parsedEnd = parseMonthDayRangeEndISO(period, refYear);
+      const date = parsedEnd && parsedEnd >= refDate && parsedEnd <= windowEndISO
+        ? parsedEnd
+        : refDate;
+      if (date < refDate || date > windowEndISO) continue;
+      const locObj = (h.displayed_location && typeof h.displayed_location === 'object'
+        ? h.displayed_location
+        : {}) as Record<string, unknown>;
+      const venue = String(locObj.location || 'Online').trim();
+      const isOnline = venue.toLowerCase().includes('online');
+      const themes = Array.isArray(h.themes)
+        ? h.themes
+            .map((t) => (t && typeof t === 'object' ? String((t as Record<string, unknown>).name || '') : ''))
+            .filter(Boolean)
+            .slice(0, 3)
+        : [];
+      candidates.push({
+        title,
+        date,
+        startTime: '18:00',
+        endTime: '21:00',
+        venue: venue || 'Online',
+        organizer: 'Devpost',
+        mode: isOnline ? 'online' : 'hybrid',
+        category: 'hackathon',
+        applyUrl,
+        description: [
+          period ? `Schedule: ${period}.` : '',
+          themes.length > 0 ? `Themes: ${themes.join(', ')}.` : '',
+          String(h.time_left_to_submission || '').trim(),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 240),
+        sourceName: 'Devpost Hackathons',
+        sourceUrl: 'https://devpost.com/hackathons',
+      });
+    }
+  }
+
+  // 2. Parse GDG Community Developer Meetups / Workshops
+  const parseGdgList = (data: unknown) => {
+    if (!data || typeof data !== 'object') return;
+    const results = (data as { results?: Array<Record<string, unknown>> }).results || [];
+    if (results.length > 0) {
+      sourceMap.set('https://gdg.community.dev/', 'Google Developer Groups Events');
+    }
+    for (const g of results) {
+      const title = String(g.title || '').trim();
+      const applyUrl = String(g.static_url || g.url || '').trim();
+      const startIso = String(g.start_date || '');
+      if (!title || !/^https?:\/\//i.test(applyUrl) || !/^\d{4}-\d{2}-\d{2}/.test(startIso)) continue;
+      const startDt = new Date(startIso);
+      if (Number.isNaN(startDt.getTime())) continue;
+      const date = startDt.toISOString().slice(0, 10);
+      if (date < refDate || date > windowEndISO) continue;
+
+      const rawHH = startDt.getUTCHours();
+      const rawMM = startDt.getUTCMinutes();
+      const endDt = g.end_date ? new Date(String(g.end_date)) : null;
+      const startTime =
+        rawHH >= 17 && rawHH <= 21
+          ? `${String(rawHH).padStart(2, '0')}:${String(rawMM).padStart(2, '0')}`
+          : '18:00';
+      let endTime =
+        endDt && !Number.isNaN(endDt.getTime()) && rawHH >= 17 && rawHH <= 21
+          ? `${String(endDt.getUTCHours()).padStart(2, '0')}:${String(endDt.getUTCMinutes()).padStart(2, '0')}`
+          : '20:00';
+      if (endTime <= startTime) endTime = '20:30';
+
+      const aud = String(g.audience_type || '').toUpperCase();
+      const mode: 'online' | 'in-person' | 'hybrid' = aud.includes('HYBRID')
+        ? 'hybrid'
+        : aud.includes('VIRTUAL') || aud.includes('ONLINE')
+        ? 'online'
+        : 'in-person';
+
+      const desc = stripHtmlTags(String(g.description_translated || g.description || '')).slice(0, 220);
+      const chapter = String(g.chapter_title || 'GDG Chapter').trim();
+      candidates.push({
+        title,
+        date,
+        startTime,
+        endTime,
+        venue: mode === 'online' ? 'Online (GDG Virtual)' : chapter,
+        organizer: chapter,
+        mode,
+        category: /hack/i.test(title) ? 'hackathon' : /workshop|build|code|rag|ai/i.test(title) ? 'learning' : 'coding',
+        applyUrl,
+        description: desc || `${chapter} developer session.`,
+        sourceName: 'GDG Community',
+        sourceUrl: 'https://gdg.community.dev/',
+      });
+    }
+  };
+  parseGdgList(gdgLocalData);
+  parseGdgList(gdgGlobalData);
+
+  // 3. Parse Devfolio Hackathons
+  if (devfolioData && typeof devfolioData === 'object') {
+    const list = (devfolioData as { result?: Array<Record<string, unknown>> }).result || [];
+    if (list.length > 0) {
+      sourceMap.set('https://devfolio.co/hackathons', 'Devfolio Hackathons');
+    }
+    for (const d of list) {
+      const title = String(d.name || '').trim();
+      const slug = String(d.slug || '').trim();
+      const applyUrl = slug ? `https://${slug}.devfolio.co` : '';
+      const startsAt = String(d.starts_at || '');
+      if (!title || !applyUrl || !/^\d{4}-\d{2}-\d{2}/.test(startsAt)) continue;
+      const date = startsAt.slice(0, 10);
+      if (date < refDate || date > windowEndISO) continue;
+      const isOnline = Boolean(d.is_online);
+      const venue = isOnline
+        ? 'Online (Devfolio)'
+        : String(d.city || d.location || 'India / Global').trim().slice(0, 100);
+      const desc = stripHtmlTags(String(d.tagline || d.desc || '')).slice(0, 220);
+      candidates.push({
+        title,
+        date,
+        startTime: '18:00',
+        endTime: '21:00',
+        venue,
+        organizer: 'Devfolio',
+        mode: isOnline ? 'online' : 'in-person',
+        category: 'hackathon',
+        applyUrl,
+        description: desc || 'Open registration student & developer hackathon.',
+        sourceName: 'Devfolio',
+        sourceUrl: 'https://devfolio.co/hackathons',
+      });
+    }
+  }
+
+  // Deduplicate by title+date and score lightly against topic & location keywords
+  const seen = new Set<string>();
+  const queryTerms = `${topicQuery} ${locationQuery}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+
+  const scored = candidates
+    .filter((c) => {
+      const k = `${c.date}|${c.title.toLowerCase()}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      // Avoid noisy unrelated foreign in-person meetups when user specified a city or Online
+      if (c.mode === 'in-person' && locWords.length > 0) {
+        const hay = `${c.venue} ${c.organizer} ${c.description}`.toLowerCase();
+        const matchesCity = locWords.some((w) => hay.includes(w));
+        if (!matchesCity && !hay.includes('online') && !hay.includes('india')) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map((c) => {
+      const hay = `${c.title} ${c.venue} ${c.organizer} ${c.description}`.toLowerCase();
+      let score = 0;
+      for (const term of queryTerms) {
+        if (hay.includes(term)) score += 2;
+      }
+      if (c.mode === 'online' || c.mode === 'hybrid') score += 2;
+      if (/^[a-z0-9\s\p{P}]+$/iu.test(c.title)) score += 1;
+      return { item: c, score };
+    })
+    .sort((a, b) => b.score - a.score || a.item.date.localeCompare(b.item.date));
+
+  return {
+    candidates: scored.map((s) => s.item),
+    sources: Array.from(sourceMap.entries()).map(([url, title]) => ({ url, title })),
+  };
 }
 
 export async function searchUpcomingEvents(params: {
@@ -3034,14 +3308,6 @@ export async function searchUpcomingEvents(params: {
   topic?: string;
   location?: string;
 }): Promise<EventSearchResult> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new GeminiServiceError(
-      'Live browser event search uses Google Search grounding via GEMINI_API_KEY. Configure GEMINI_API_KEY in Settings > Secrets to search upcoming events.',
-      503
-    );
-  }
-
   const refDate = /^\d{4}-\d{2}-\d{2}$/.test(params.referenceDate)
     ? params.referenceDate
     : new Date().toISOString().slice(0, 10);
@@ -3053,6 +3319,7 @@ export async function searchUpcomingEvents(params: {
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December',
   ];
+  const thisMonthPrefix = refDate.slice(0, 7);
   const thisMonthName = `${monthNames[refObj.getUTCMonth()]} ${refObj.getUTCFullYear()}`;
   const nextMonthName = `${monthNames[nextMonthObj.getUTCMonth()]} ${nextMonthObj.getUTCFullYear()}`;
   const windowEndISO = nextMonthEndObj.toISOString().slice(0, 10);
@@ -3060,121 +3327,10 @@ export async function searchUpcomingEvents(params: {
   const topicStr = params.topic?.trim() || 'coding hackathons, developer meetups, AI workshops, and tech student events';
   const locStr = params.location?.trim() || 'Online and India / global student events';
 
-  const searchPrompt = `Search the live web for real upcoming EVENING or weekend student tech events, hackathons, coding competitions, and workshops happening between ${refDate} and ${windowEndISO} (${thisMonthName} and ${nextMonthName}).
-Focus query: "${topicStr}" (${locStr}).
-Prefer evening hours (17:00 to 21:30) or online/weekend student hackathons & workshops so a college student can attend without hurting daytime attendance.
-
-Return ONLY valid JSON:
-{
-  "events": [
-    {
-      "title": "Exact official event name",
-      "date": "YYYY-MM-DD (must fall between ${refDate} and ${windowEndISO})",
-      "startTime": "HH:MM (24h, default evening like 18:00 if evening/flexible)",
-      "endTime": "HH:MM (24h, e.g. 20:30)",
-      "venue": "Venue name or Online platform (e.g. Zoom / Bengaluru / Devpost)",
-      "organizer": "Organizer or community name",
-      "mode": "online" | "in-person" | "hybrid",
-      "category": "hackathon" | "coding" | "learning" | "project",
-      "applyUrl": "Exact direct https:// registration or official event URL from search results",
-      "description": "1-2 sentence summary of what the event covers and why it's useful"
-    }
-  ]
-}
-
-CRITICAL RULES:
-- Every event MUST be a real event found via Google Search with an authentic https:// registration/event URL (never invent example.com or fake URLs).
-- Cover both ${thisMonthName} and ${nextMonthName} when available (aim for 6-10 real upcoming events).`;
-
-  try {
-    const interaction = await withTimeout(
-      ai.interactions.create({
-        model: 'gemini-helium',
-        input: searchPrompt,
-        system_instruction:
-          'You are a live web event scout for college students. Use Google Search to find real upcoming evening tech events, hackathons, and workshops with verified registration URLs.',
-        tools: [{ type: 'google_search' }],
-        store: false,
-      }),
-      55000
-    );
-
-    const sources: Array<{ url: string; title?: string }> = [];
-    const seenUrls = new Set<string>();
-    for (const step of interaction.steps ?? []) {
-      if (step.type === 'model_output') {
-        for (const block of step.content ?? []) {
-          if (block.type === 'text') {
-            for (const ann of block.annotations ?? []) {
-              if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
-                seenUrls.add(ann.url);
-                sources.push({ url: ann.url, title: ann.title });
-              }
-            }
-          }
-        }
-      }
-    }
-
-    let rawText = (interaction.output_text ?? '').trim();
-    let parsed = extractJsonObjectOrArray(rawText);
-
-    // If grounded model answered in markdown prose instead of raw JSON, run a fast structured JSON pass over its grounded response + real citation URLs
-    const hasEventsArray =
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      Array.isArray((parsed as Record<string, unknown>).events);
-
-    if (!hasEventsArray && !Array.isArray(parsed)) {
-      const structuringInteraction = await withTimeout(
-        ai.interactions.create({
-          model: 'gemini-helium',
-          input: `Extract the discovered upcoming events into strict JSON using ONLY events and URLs present below.\n\nGrounded Text:\n${rawText}\n\nVerified Citation URLs:\n${sources.map((s) => `- ${s.title || 'Link'}: ${s.url}`).join('\n')}`,
-          system_instruction: 'Convert the provided web search summary and verified URLs into clean event JSON without inventing any dates or links.',
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                events: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      title: { type: 'string' },
-                      date: { type: 'string' },
-                      startTime: { type: 'string' },
-                      endTime: { type: 'string' },
-                      venue: { type: 'string' },
-                      organizer: { type: 'string' },
-                      mode: { type: 'string' },
-                      category: { type: 'string' },
-                      applyUrl: { type: 'string' },
-                      description: { type: 'string' },
-                    },
-                    required: ['title', 'date', 'applyUrl'],
-                  },
-                },
-              },
-              required: ['events'],
-            },
-          },
-          store: false,
-        }),
-        30000
-      );
-      rawText = (structuringInteraction.output_text ?? '').trim();
-      parsed = extractJsonObjectOrArray(rawText);
-    }
-
-    const rawEvents = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).events)
-      ? ((parsed as Record<string, unknown>).events as unknown[])
-      : [];
-
+  const finalizeEventList = (
+    rawEvents: unknown[],
+    sources: Array<{ url: string; title?: string }>
+  ): DiscoveredWebEvent[] => {
     const events: DiscoveredWebEvent[] = [];
     const refYear = refObj.getUTCFullYear();
 
@@ -3190,7 +3346,6 @@ CRITICAL RULES:
 
       let applyUrl = String(ev.applyUrl || ev.url || '').trim();
       if (!/^https?:\/\//i.test(applyUrl)) {
-        // Try matching a real url_citation source by title words
         const lowerTitle = title.toLowerCase();
         const matchedSource = sources.find((s) =>
           lowerTitle.split(/\s+/).some((w) => w.length > 3 && (s.title || s.url).toLowerCase().includes(w))
@@ -3222,6 +3377,11 @@ CRITICAL RULES:
 
       const evMonthIdx = Number(date.slice(5, 7)) - 1;
       const evYear = date.slice(0, 4);
+      const resolvedVenue = String(
+        ev.venue || ev.location || (mode === 'online' ? 'Online' : 'Venue TBA')
+      )
+        .trim()
+        .slice(0, 100);
 
       events.push({
         id: `web-${date}-${i}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 12)}`,
@@ -3229,28 +3389,256 @@ CRITICAL RULES:
         date,
         startTime,
         endTime,
-        venue: String(ev.venue || (mode === 'online' ? 'Online' : 'Venue TBA')).trim().slice(0, 100),
+        venue: resolvedVenue,
+        location: resolvedVenue,
         organizer: String(ev.organizer || '').trim().slice(0, 100),
         mode,
         category,
         applyUrl,
         description: String(ev.description || '').trim().slice(0, 260),
         monthLabel: `${monthNames[evMonthIdx] || ''} ${evYear}`.trim(),
+        monthBucket: date.slice(0, 7) === thisMonthPrefix ? 'this_month' : 'next_month',
       });
     }
 
     events.sort((a, b) => a.date.localeCompare(b.date));
+    return events;
+  };
 
-    return {
-      events,
-      sources,
-      windowLabel: `${thisMonthName} & ${nextMonthName}`,
-    };
-  } catch (err) {
-    if (err instanceof GeminiServiceError) throw err;
-    const parsedErr = parseUpstreamError(err);
-    throw new GeminiServiceError(parsedErr.message, parsedErr.code);
-  }
+  const ai = getGeminiClient();
+  if (ai) {
+    const searchPrompt = `Search the live web for real upcoming EVENING or weekend student tech events, hackathons, coding competitions, and workshops happening between ${refDate} and ${windowEndISO} (${thisMonthName} and ${nextMonthName}).
+Focus query: "${topicStr}" (${locStr}).
+Prefer evening hours (17:00 to 21:30) or online/weekend student hackathons & workshops so a college student can attend without hurting daytime attendance.
+
+Return ONLY valid JSON:
+{
+  "events": [
+    {
+      "title": "Exact official event name",
+      "date": "YYYY-MM-DD (must fall between ${refDate} and ${windowEndISO})",
+      "startTime": "HH:MM (24h, default evening like 18:00 if evening/flexible)",
+      "endTime": "HH:MM (24h, e.g. 20:30)",
+      "venue": "Venue name or Online platform (e.g. Zoom / Bengaluru / Devpost)",
+      "organizer": "Organizer or community name",
+      "mode": "online" | "in-person" | "hybrid",
+      "category": "hackathon" | "coding" | "learning" | "project",
+      "applyUrl": "Exact direct https:// registration or official event URL from search results",
+      "description": "1-2 sentence summary of what the event covers and why it's useful"
+    }
+  ]
 }
+
+CRITICAL RULES:
+- Every event MUST be a real event found via Google Search with an authentic https:// registration/event URL (never invent example.com or fake URLs).
+- Cover both ${thisMonthName} and ${nextMonthName} when available (aim for 6-10 real upcoming events).`;
+
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: searchPrompt,
+          system_instruction:
+            'You are a live web event scout for college students. Use Google Search to find real upcoming evening tech events, hackathons, and workshops with verified registration URLs.',
+          tools: [{ type: 'google_search' }],
+          store: false,
+        }),
+        55000
+      );
+
+      const sources: Array<{ url: string; title?: string }> = [];
+      const seenUrls = new Set<string>();
+      for (const step of interaction.steps ?? []) {
+        if (step.type === 'model_output') {
+          for (const block of step.content ?? []) {
+            if (block.type === 'text') {
+              for (const ann of block.annotations ?? []) {
+                if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
+                  seenUrls.add(ann.url);
+                  sources.push({ url: ann.url, title: ann.title });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let rawText = (interaction.output_text ?? '').trim();
+      let parsed = extractJsonObjectOrArray(rawText);
+
+      const hasEventsArray =
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        Array.isArray((parsed as Record<string, unknown>).events);
+
+      if (!hasEventsArray && !Array.isArray(parsed)) {
+        const structuringInteraction = await withTimeout(
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: `Extract the discovered upcoming events into strict JSON using ONLY events and URLs present below.\n\nGrounded Text:\n${rawText}\n\nVerified Citation URLs:\n${sources.map((s) => `- ${s.title || 'Link'}: ${s.url}`).join('\n')}`,
+            system_instruction: 'Convert the provided web search summary and verified URLs into clean event JSON without inventing any dates or links.',
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  events: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        title: { type: 'string' },
+                        date: { type: 'string' },
+                        startTime: { type: 'string' },
+                        endTime: { type: 'string' },
+                        venue: { type: 'string' },
+                        organizer: { type: 'string' },
+                        mode: { type: 'string' },
+                        category: { type: 'string' },
+                        applyUrl: { type: 'string' },
+                        description: { type: 'string' },
+                      },
+                      required: ['title', 'date', 'applyUrl'],
+                    },
+                  },
+                },
+                required: ['events'],
+              },
+            },
+            store: false,
+          }),
+          30000
+        );
+        rawText = (structuringInteraction.output_text ?? '').trim();
+        parsed = extractJsonObjectOrArray(rawText);
+      }
+
+      const rawEvents = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).events)
+        ? ((parsed as Record<string, unknown>).events as unknown[])
+        : [];
+
+      const events = finalizeEventList(rawEvents, sources);
+      if (events.length > 0) {
+        return {
+          events,
+          sources,
+          groundingSources: sources.map((s) => ({ title: s.title || s.url, url: s.url })),
+          windowLabel: `${thisMonthName} & ${nextMonthName}`,
+        };
+      }
+    } catch (err) {
+      console.warn('Gemini Google Search event discovery falling back to live feeds:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Fallback / Live Public Feed Discovery (Devpost, GDG Community, Devfolio + AI Curation)
+  const liveFeed = await fetchLivePublicTechEvents(refDate, windowEndISO, topicStr, locStr);
+  if (liveFeed.candidates.length === 0) {
+    return {
+      events: [],
+      sources: liveFeed.sources,
+      groundingSources: liveFeed.sources,
+      windowLabel: `${thisMonthName} & ${nextMonthName}`,
+      note: 'No upcoming verified events returned from live web directories right now. Try broadening your topic or check your network connection.',
+    };
+  }
+
+  const groqKey = getGroqApiKey();
+  const topCandidates = liveFeed.candidates.slice(0, 24);
+  if (groqKey) {
+    try {
+      const curationPrompt = `From the REAL live-fetched upcoming developer events below (happening between ${refDate} and ${windowEndISO}), pick up to 10 of the best matches for a student looking for:
+Topic: "${topicStr}"
+City / Mode preference: "${locStr}"
+
+Try to include events across BOTH ${thisMonthName} AND ${nextMonthName} when present in the list.
+Prefer evening sessions or weekend/online hackathons & workshops so college daytime classes stay protected.
+IMPORTANT: Copy each chosen event's exact "applyUrl", "date", and "title" verbatim — NEVER invent URLs or dates!
+
+LIVE WEB EVENTS JSON:
+${JSON.stringify(
+  topCandidates.map((c) => ({
+    title: c.title,
+    date: c.date,
+    startTime: c.startTime,
+    endTime: c.endTime,
+    venue: c.venue,
+    organizer: c.organizer,
+    mode: c.mode,
+    category: c.category,
+    applyUrl: c.applyUrl,
+    description: c.description,
+  }))
+)}
+
+Return ONLY valid JSON: { "events": [ ...same fields... ] }`;
+
+      const rawAiText = await callGroqAPI(
+        curationPrompt,
+        'You are an event curator selecting real upcoming tech events from verified live listings. Return strict JSON without inventing any links or dates.'
+      );
+      const parsedCurated = extractJsonObjectOrArray(rawAiText);
+      const curatedArr = Array.isArray(parsedCurated)
+        ? parsedCurated
+        : parsedCurated &&
+          typeof parsedCurated === 'object' &&
+          Array.isArray((parsedCurated as Record<string, unknown>).events)
+        ? ((parsedCurated as Record<string, unknown>).events as unknown[])
+        : [];
+
+      // Verify every AI-curated URL actually came from liveFeed and preserve full metadata (venue, organizer, description)
+      const candidateByUrl = new Map(topCandidates.map((c) => [c.applyUrl, c]));
+      const verifiedCurated = curatedArr
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                candidateByUrl.has(String((item as Record<string, unknown>).applyUrl || '').trim())
+            )
+        )
+        .map((item) => {
+          const url = String(item.applyUrl || '').trim();
+          const orig = candidateByUrl.get(url);
+          return {
+            ...orig,
+            ...item,
+            venue: String(item.venue || orig?.venue || 'Online').trim(),
+            organizer: String(item.organizer || orig?.organizer || '').trim(),
+            description: String(item.description || orig?.description || '').trim(),
+          };
+        });
+
+      const finalized = finalizeEventList(verifiedCurated, liveFeed.sources);
+      if (finalized.length > 0) {
+        return {
+          events: finalized,
+          sources: liveFeed.sources,
+          groundingSources: liveFeed.sources,
+          windowLabel: `${thisMonthName} & ${nextMonthName}`,
+        };
+      }
+    } catch (err) {
+      console.warn('Groq curation fallback to direct live feed ranking:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Deterministic live-feed slice covering both months cleanly
+  const thisMonthItems = topCandidates.filter((c) => c.date.slice(0, 7) === thisMonthPrefix).slice(0, 6);
+  const nextMonthItems = topCandidates.filter((c) => c.date.slice(0, 7) !== thisMonthPrefix).slice(0, 6);
+  const combinedDirect = [...thisMonthItems, ...nextMonthItems].slice(0, 10);
+
+  return {
+    events: finalizeEventList(combinedDirect, liveFeed.sources),
+    sources: liveFeed.sources,
+    groundingSources: liveFeed.sources,
+    windowLabel: `${thisMonthName} & ${nextMonthName}`,
+  };
+}
+
 
 

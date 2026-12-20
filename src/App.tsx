@@ -196,6 +196,10 @@ function AttendWiseShell() {
   const [pendingCalendarRequest, setPendingCalendarRequest] =
     useState<GoogleCalendarSyncRequest | null>(null);
   const [confirmingCalendarWrite, setConfirmingCalendarWrite] = useState(false);
+  const workspaceRef = useRef<WorkspacePayload | null>(null);
+  workspaceRef.current = workspace;
+  const autoSyncedTokenRef = useRef<string | null>(null);
+  const lastFocusSyncMsRef = useRef<number>(0);
 
   // Live class-time location tracking & prompt state
   const [locationPrompt, setLocationPrompt] = useState<LocationPromptState | null>(null);
@@ -209,8 +213,8 @@ function AttendWiseShell() {
   const todayDate = getLocalTodayISO();
   const useFirestore = Boolean(user && !isDemoUser);
 
-  const fetchWorkspace = useCallback(async () => {
-    if (!user || requiresEmailVerification) return;
+  const fetchWorkspace = useCallback(async (): Promise<WorkspacePayload | null> => {
+    if (!user || requiresEmailVerification) return null;
     setLoadingWorkspace(true);
     setWorkspaceError(null);
     try {
@@ -224,14 +228,17 @@ function AttendWiseShell() {
       } else {
         data = await apiRequest<WorkspacePayload>('/api/bootstrap', getToken);
       }
-      setWorkspace({
+      const hydrated: WorkspacePayload = {
         ...data,
         profile: {
           ...data.profile,
           notificationPrefs: data.profile.notificationPrefs || DEFAULT_NOTIFICATION_PREFS,
           locationSettings: data.profile.locationSettings || DEFAULT_LOCATION_SETTINGS,
         },
-      });
+      };
+      workspaceRef.current = hydrated;
+      setWorkspace(hydrated);
+      return hydrated;
     } catch (err: unknown) {
       let msg = err instanceof Error ? err.message : 'Failed to load workspace.';
       try {
@@ -241,6 +248,7 @@ function AttendWiseShell() {
         // ignore plain strings
       }
       setWorkspaceError(msg);
+      return null;
     } finally {
       setLoadingWorkspace(false);
     }
@@ -250,6 +258,8 @@ function AttendWiseShell() {
     if (user && !requiresEmailVerification) {
       fetchWorkspace();
     } else if (!user) {
+      workspaceRef.current = null;
+      autoSyncedTokenRef.current = null;
       setWorkspace(null);
       setShowLanding(false);
       setGoogleCalendarEvents([]);
@@ -349,7 +359,7 @@ function AttendWiseShell() {
         const gcalItems = await listGoogleCalendarEvents(token, timeMin, timeMax);
         setGoogleCalendarEvents(gcalItems);
 
-        const existingProds = workspace?.productivityEvents || [];
+        const existingProds = workspaceRef.current?.productivityEvents || [];
         const byId = new Map(existingProds.map((p) => [p.id, p]));
         let updatedCount = 0;
         let importedCount = 0;
@@ -405,6 +415,7 @@ function AttendWiseShell() {
           await fetchWorkspace();
         }
         const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        lastFocusSyncMsRef.current = Date.now();
         setLastCalendarSyncAt(nowStr);
         setCalendarSyncMessage(
           `Synced ${gcalItems.length} Google Calendar event${gcalItems.length === 1 ? '' : 's'}` +
@@ -425,7 +436,6 @@ function AttendWiseShell() {
     [
       googleAccessToken,
       todayDate,
-      workspace?.productivityEvents,
       saveProductivityUpdate,
       createProductivityItem,
       fetchWorkspace,
@@ -434,9 +444,46 @@ function AttendWiseShell() {
     ]
   );
 
+  // Automatic two-way pull from Google Calendar on initial connect and tab focus return
+  useEffect(() => {
+    if (
+      !googleAccessToken ||
+      !workspace?.profile.onboardingCompleted ||
+      requiresEmailVerification ||
+      showLanding
+    ) {
+      return;
+    }
+    if (autoSyncedTokenRef.current !== googleAccessToken) {
+      autoSyncedTokenRef.current = googleAccessToken;
+      void syncWithGoogleCalendar(googleAccessToken);
+    }
+
+    const onFocusRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncMsRef.current < 45000) return;
+      lastFocusSyncMsRef.current = now;
+      void syncWithGoogleCalendar(googleAccessToken);
+    };
+    window.addEventListener('focus', onFocusRefresh);
+    document.addEventListener('visibilitychange', onFocusRefresh);
+    return () => {
+      window.removeEventListener('focus', onFocusRefresh);
+      document.removeEventListener('visibilitychange', onFocusRefresh);
+    };
+  }, [
+    googleAccessToken,
+    workspace?.profile.onboardingCompleted,
+    requiresEmailVerification,
+    showLanding,
+    syncWithGoogleCalendar,
+  ]);
+
   const handleConnectGoogleCalendar = useCallback(async () => {
     const token = await connectGoogleCalendar();
     if (token) {
+      autoSyncedTokenRef.current = token;
       await syncWithGoogleCalendar(token);
     }
   }, [connectGoogleCalendar, syncWithGoogleCalendar]);
@@ -473,13 +520,14 @@ function AttendWiseShell() {
           completed: pendingCalendarRequest.completed,
         });
         if (pendingCalendarRequest.attendwiseProdId) {
-          const existing = workspace?.productivityEvents.find(
+          const existing = (workspaceRef.current?.productivityEvents || []).find(
             (p) => p.id === pendingCalendarRequest.attendwiseProdId
           );
           if (existing && !existing.notes.includes(`[GCal:${createdGcal.id}]`)) {
             await saveProductivityUpdate(existing.id, {
               notes: `${existing.notes} [GCal:${createdGcal.id}]`.trim().slice(0, 390),
             });
+            await fetchWorkspace();
           }
         }
       }
@@ -1013,7 +1061,21 @@ function AttendWiseShell() {
 
             <div className="shrink-0 flex items-center gap-2.5">
               <ThemeToggle />
-              {user ? (
+              <button
+                type="button"
+                onClick={() => openAuthModal('signin')}
+                className="aw-btn-3d-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => openAuthModal('signup')}
+                className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                Sign up
+              </button>
+              {user && !requiresEmailVerification && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1022,27 +1084,10 @@ function AttendWiseShell() {
                       window.history.pushState({ awWorkspace: true }, '', '#workspace');
                     }
                   }}
-                  className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                  className="hidden sm:inline-flex items-center px-3 py-2 text-xs font-semibold text-accent hover:underline underline-offset-4 whitespace-nowrap shrink-0"
                 >
                   Open workspace
                 </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => openAuthModal('signin')}
-                    className="aw-btn-3d-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-                  >
-                    Sign in
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openAuthModal('signup')}
-                    className="aw-btn-3d px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-                  >
-                    Sign up
-                  </button>
-                </>
               )}
             </div>
           </div>
@@ -1073,54 +1118,62 @@ function AttendWiseShell() {
                   )}
 
                   <div className="flex flex-wrap items-center gap-3 pt-1">
-                    {user ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowLanding(false);
-                            if (!window.history.state?.awWorkspace) {
-                              window.history.pushState({ awWorkspace: true }, '', '#workspace');
-                            }
-                          }}
-                          className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
-                        >
-                          Continue to workspace
-                        </button>
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('signup')}
+                      className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                    >
+                      Sign up free
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('signin')}
+                      className="aw-btn-3d-secondary px-5 py-3 text-sm font-semibold whitespace-nowrap"
+                    >
+                      Sign in
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleEnterDemo}
+                      className="px-4 py-3 text-sm font-semibold text-accent hover:underline underline-offset-4 whitespace-nowrap"
+                    >
+                      Open demo mode
+                    </button>
+                  </div>
+
+                  {user && (
+                    <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-muted border border-rule bg-surface/60 rounded-md px-3.5 py-2.5 max-w-md">
+                      <span className="truncate">
+                        Active session:{' '}
+                        <strong className="text-ink font-medium">
+                          {user.email || user.displayName || 'Signed in user'}
+                        </strong>
+                      </span>
+                      <div className="flex items-center gap-2 ml-auto shrink-0">
+                        {!requiresEmailVerification && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowLanding(false);
+                              if (!window.history.state?.awWorkspace) {
+                                window.history.pushState({ awWorkspace: true }, '', '#workspace');
+                              }
+                            }}
+                            className="font-semibold text-accent hover:underline"
+                          >
+                            Continue
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={logout}
-                          className="aw-btn-3d-secondary px-6 py-3 text-sm font-semibold whitespace-nowrap"
+                          className="font-semibold text-crit hover:underline"
                         >
                           Sign out
                         </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => openAuthModal('signup')}
-                          className="aw-btn-3d px-6 py-3 text-sm font-semibold whitespace-nowrap"
-                        >
-                          Sign up free
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openAuthModal('signin')}
-                          className="aw-btn-3d-secondary px-5 py-3 text-sm font-semibold whitespace-nowrap"
-                        >
-                          Sign in
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleEnterDemo}
-                          className="px-4 py-3 text-sm font-semibold text-accent hover:underline underline-offset-4 whitespace-nowrap"
-                        >
-                          Open demo mode
-                        </button>
-                      </>
-                    )}
-                  </div>
+                      </div>
+                    </div>
+                  )}
 
                   <p className="text-xs text-muted pt-1 max-w-[52ch]">
                     Works with timetable PDFs, spreadsheet exports, and photos. Sign in with Google or Email to store all classes, records, and focus plans permanently.
@@ -1363,10 +1416,14 @@ function AttendWiseShell() {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={authModalMode === 'signup' ? 8 : 6}
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    placeholder={
+                      authModalMode === 'signup'
+                        ? 'Min 8 chars (letters + numbers)'
+                        : 'Enter your password'
+                    }
                     className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
                   />
                 </div>
@@ -2165,8 +2222,26 @@ function AttendWiseShell() {
                 return created;
               }}
               onToggleComplete={async (ev) => {
-                await saveProductivityUpdate(ev.id, { completed: !ev.completed });
+                const nextCompleted = !ev.completed;
+                await saveProductivityUpdate(ev.id, { completed: nextCompleted });
                 await fetchWorkspace();
+                const linkedGcal =
+                  googleCalendarEvents.find(
+                    (g) => g.attendwiseProdId === ev.id || ev.notes.includes(`[GCal:${g.id}]`)
+                  );
+                if (linkedGcal && calendarConnected) {
+                  setPendingCalendarRequest({
+                    mode: 'update',
+                    title: ev.title,
+                    date: ev.date,
+                    startTime: ev.startTime,
+                    endTime: ev.endTime,
+                    description: ev.notes,
+                    attendwiseProdId: ev.id,
+                    gcalEventId: linkedGcal.id,
+                    completed: nextCompleted,
+                  });
+                }
               }}
               onDeleteProductivity={async (id) => {
                 if (useFirestore && user) {
@@ -2192,7 +2267,9 @@ function AttendWiseShell() {
               profile={workspace.profile}
               overallPercentage={overallSummary.overallPercentage}
               semesterArchives={workspace.semesterArchives}
-              onRefreshWorkspace={fetchWorkspace}
+              onRefreshWorkspace={async () => {
+                await fetchWorkspace();
+              }}
               onCheckCampusProximity={handleCheckCampusProximity}
               onReopenOnboarding={() => setForceOnboarding(true)}
             />
