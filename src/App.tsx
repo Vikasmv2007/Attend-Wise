@@ -42,6 +42,7 @@ import {
   deleteFirestoreTimetableSlot,
   updateFirestorePlannedAbsence,
   updateFirestoreProductivityEvent,
+  updateFirestoreProfile,
   updateFirestoreSubject,
   upsertFirestoreAttendanceRecord,
 } from './lib/firestoreWorkspace.ts';
@@ -216,6 +217,26 @@ function AttendWiseShell() {
   const [lastEmailScanAt, setLastEmailScanAt] = useState<string | null>(null);
   const [emailAnalysis, setEmailAnalysis] = useState<EmailSyncAnalysisPayload | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [lastAppliedEmailUndo, setLastAppliedEmailUndo] = useState<{
+    appliedCount: number;
+    entries: Array<
+      | { type: 'delete_added'; id: number }
+      | {
+          type: 'restore_rescheduled';
+          id: number;
+          previous: {
+            date: string;
+            startTime: string;
+            endTime: string;
+            priority: 'low' | 'medium' | 'high';
+            notes: string;
+          };
+        }
+      | { type: 'recreate_deleted'; payload: Omit<ProductivityEvent, 'id' | 'userId'> }
+    >;
+    restoredFixes: ProposedScheduleFixItem[];
+  } | null>(null);
+  const [undoingEmailFixes, setUndoingEmailFixes] = useState(false);
   const workspaceRef = useRef<WorkspacePayload | null>(null);
   workspaceRef.current = workspace;
   const autoSyncedTokenRef = useRef<string | null>(null);
@@ -288,6 +309,7 @@ function AttendWiseShell() {
       setEmailAnalysis(null);
       setLastEmailScanAt(null);
       setEmailError(null);
+      setLastAppliedEmailUndo(null);
       setLocationPrompt(null);
       setLocationTrackingStatus(null);
       setAuthPassword('');
@@ -539,6 +561,7 @@ function AttendWiseShell() {
         return;
       }
 
+      const leadMins = workspaceRef.current?.profile.notificationPrefs?.reminderMinutesBefore ?? 15;
       if (pendingCalendarRequest.mode === 'update' && pendingCalendarRequest.gcalEventId) {
         await updateGoogleCalendarEvent(token, pendingCalendarRequest.gcalEventId, {
           title: pendingCalendarRequest.title,
@@ -547,6 +570,7 @@ function AttendWiseShell() {
           endTime: pendingCalendarRequest.endTime,
           description: pendingCalendarRequest.description,
           completed: pendingCalendarRequest.completed,
+          reminderMinutes: leadMins,
         });
       } else {
         const createdGcal = await createGoogleCalendarEvent(token, {
@@ -557,6 +581,7 @@ function AttendWiseShell() {
           description: pendingCalendarRequest.description,
           attendwiseProdId: pendingCalendarRequest.attendwiseProdId,
           completed: pendingCalendarRequest.completed,
+          reminderMinutes: leadMins,
         });
         if (pendingCalendarRequest.attendwiseProdId) {
           const existing = (workspaceRef.current?.productivityEvents || []).find(
@@ -716,9 +741,41 @@ function AttendWiseShell() {
     async (selectedFixes: ProposedScheduleFixItem[], syncToCalendar: boolean) => {
       if (selectedFixes.length === 0) return;
       let firstAddedForCalendar: GoogleCalendarSyncRequest | null = null;
+      const existingList = workspaceRef.current?.productivityEvents || [];
+      const undoEntries: Array<
+        | { type: 'delete_added'; id: number }
+        | {
+            type: 'restore_rescheduled';
+            id: number;
+            previous: {
+              date: string;
+              startTime: string;
+              endTime: string;
+              priority: 'low' | 'medium' | 'high';
+              notes: string;
+            };
+          }
+        | { type: 'recreate_deleted'; payload: Omit<ProductivityEvent, 'id' | 'userId'> }
+      > = [];
 
       for (const fx of selectedFixes) {
         if (fx.type === 'cancel_existing' && fx.targetProductivityId) {
+          const prevItem = existingList.find((p) => p.id === fx.targetProductivityId);
+          if (prevItem) {
+            undoEntries.push({
+              type: 'recreate_deleted',
+              payload: {
+                title: prevItem.title,
+                category: prevItem.category,
+                date: prevItem.date,
+                startTime: prevItem.startTime,
+                endTime: prevItem.endTime,
+                completed: prevItem.completed,
+                priority: prevItem.priority,
+                notes: prevItem.notes,
+              },
+            });
+          }
           if (useFirestore && user) {
             await deleteFirestoreProductivityEvent(user.uid, fx.targetProductivityId);
           } else {
@@ -727,6 +784,22 @@ function AttendWiseShell() {
             });
           }
         } else if (fx.type === 'reschedule' && fx.targetProductivityId) {
+          const prevItem = existingList.find((p) => p.id === fx.targetProductivityId);
+          if (prevItem) {
+            undoEntries.push({
+              type: 'restore_rescheduled',
+              id: prevItem.id,
+              previous: {
+                date: prevItem.date,
+                startTime: prevItem.startTime,
+                endTime: prevItem.endTime,
+                priority: (prevItem.priority === 'low' || prevItem.priority === 'high'
+                  ? prevItem.priority
+                  : 'medium') as 'low' | 'medium' | 'high',
+                notes: prevItem.notes,
+              },
+            });
+          }
           await saveProductivityUpdate(fx.targetProductivityId, {
             date: fx.date,
             startTime: fx.startTime,
@@ -745,6 +818,7 @@ function AttendWiseShell() {
             priority: fx.priority,
             notes: fx.notes,
           });
+          undoEntries.push({ type: 'delete_added', id: created.id });
           if (syncToCalendar && !firstAddedForCalendar) {
             firstAddedForCalendar = {
               mode: 'create',
@@ -757,6 +831,14 @@ function AttendWiseShell() {
             };
           }
         }
+      }
+
+      if (undoEntries.length > 0) {
+        setLastAppliedEmailUndo({
+          appliedCount: selectedFixes.length,
+          entries: undoEntries,
+          restoredFixes: selectedFixes,
+        });
       }
 
       await fetchWorkspace();
@@ -783,6 +865,56 @@ function AttendWiseShell() {
       fetchWorkspace,
     ]
   );
+
+  const handleUndoLastEmailFixes = useCallback(async () => {
+    if (!lastAppliedEmailUndo) return;
+    setUndoingEmailFixes(true);
+    setEmailError(null);
+    try {
+      for (const entry of lastAppliedEmailUndo.entries) {
+        if (entry.type === 'delete_added') {
+          if (useFirestore && user) {
+            await deleteFirestoreProductivityEvent(user.uid, entry.id);
+          } else {
+            await apiRequest(`/api/productivity/${entry.id}`, getToken, {
+              method: 'DELETE',
+            });
+          }
+        } else if (entry.type === 'restore_rescheduled') {
+          await saveProductivityUpdate(entry.id, entry.previous);
+        } else if (entry.type === 'recreate_deleted') {
+          await createProductivityItem(entry.payload);
+        }
+      }
+
+      await fetchWorkspace();
+      const restored = lastAppliedEmailUndo.restoredFixes;
+      setEmailAnalysis((prev) => {
+        if (!prev) return prev;
+        const existingIds = new Set(prev.proposedFixes.map((f) => f.id));
+        const toAddBack = restored.filter((f) => !existingIds.has(f.id));
+        return {
+          ...prev,
+          proposedFixes: [...toAddBack, ...prev.proposedFixes],
+        };
+      });
+      setLastAppliedEmailUndo(null);
+    } catch (err: unknown) {
+      setEmailError(
+        err instanceof Error ? err.message : 'Unable to undo the last applied fixes.'
+      );
+    } finally {
+      setUndoingEmailFixes(false);
+    }
+  }, [
+    lastAppliedEmailUndo,
+    useFirestore,
+    user,
+    getToken,
+    saveProductivityUpdate,
+    createProductivityItem,
+    fetchWorkspace,
+  ]);
 
   const handleDismissEmailFix = useCallback((fixId: string) => {
     setEmailAnalysis((prev) =>
@@ -2364,6 +2496,7 @@ function AttendWiseShell() {
               engineInput={engineInput}
               productivityEvents={workspace.productivityEvents}
               googleCalendarEvents={googleCalendarEvents}
+              notificationPrefs={workspace.profile.notificationPrefs || DEFAULT_NOTIFICATION_PREFS}
               calendarConnected={calendarConnected}
               syncingCalendar={syncingCalendar}
               lastCalendarSyncAt={lastCalendarSyncAt}
@@ -2373,9 +2506,34 @@ function AttendWiseShell() {
               lastEmailScanAt={lastEmailScanAt}
               emailAnalysis={emailAnalysis}
               emailError={emailError}
+              onSavePhonePrefs={async (patch) => {
+                const updatedPrefs = {
+                  ...(workspace.profile.notificationPrefs || DEFAULT_NOTIFICATION_PREFS),
+                  ...patch,
+                };
+                if (useFirestore && user) {
+                  await updateFirestoreProfile(
+                    user.uid,
+                    user.email || '',
+                    user.displayName || workspace.profile.name,
+                    { notificationPrefs: updatedPrefs }
+                  );
+                } else {
+                  await apiRequest('/api/profile', getToken, {
+                    method: 'PUT',
+                    body: JSON.stringify({ notificationPrefs: updatedPrefs }),
+                  });
+                }
+                await fetchWorkspace();
+              }}
+              onNavigateTab={(tab) => setActiveTab(tab as NavTab)}
               onScanEmails={handleScanEmails}
               onAnalyzeManualEmails={handleAnalyzeManualEmails}
               onApplyEmailFixes={handleApplyEmailFixes}
+              onUndoEmailFixes={handleUndoLastEmailFixes}
+              canUndoEmailFixes={Boolean(lastAppliedEmailUndo)}
+              undoEmailFixCount={lastAppliedEmailUndo?.appliedCount ?? 0}
+              undoingEmailFixes={undoingEmailFixes}
               onDismissEmailFix={handleDismissEmailFix}
               onConnectGoogleCalendar={handleConnectGoogleCalendar}
               onSyncGoogleCalendar={() => syncWithGoogleCalendar()}
@@ -2503,6 +2661,10 @@ function AttendWiseShell() {
                 await fetchWorkspace();
                 return created;
               }}
+              onUpdateProductivity={async (id, patch) => {
+                await saveProductivityUpdate(id, patch);
+                await fetchWorkspace();
+              }}
               onToggleComplete={async (ev) => {
                 const nextCompleted = !ev.completed;
                 await saveProductivityUpdate(ev.id, { completed: nextCompleted });
@@ -2530,6 +2692,16 @@ function AttendWiseShell() {
                   await deleteFirestoreProductivityEvent(user.uid, id);
                 } else {
                   await apiRequest(`/api/productivity/${id}`, getToken, { method: 'DELETE' });
+                }
+                await fetchWorkspace();
+              }}
+              onDeleteMultipleProductivity={async (ids) => {
+                for (const id of ids) {
+                  if (useFirestore && user) {
+                    await deleteFirestoreProductivityEvent(user.uid, id);
+                  } else {
+                    await apiRequest(`/api/productivity/${id}`, getToken, { method: 'DELETE' });
+                  }
                 }
                 await fetchWorkspace();
               }}

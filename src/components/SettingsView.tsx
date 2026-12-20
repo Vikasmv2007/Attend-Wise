@@ -690,25 +690,63 @@ export function SettingsView({
             ))}
           </div>
 
-          <div className="max-w-xs">
-            <label className="block text-xs font-medium text-ink mb-1">
-              Reminder Lead Time (minutes before class)
-            </label>
-            <input
-              type="number"
-              min={5}
-              max={120}
-              value={notifPrefs.reminderMinutesBefore}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                setNotifPrefs({
-                  ...notifPrefs,
-                  reminderMinutesBefore: Number.isFinite(val) ? val : 15,
-                });
-              }}
-              className="w-32 px-3 py-1.5 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+            <div>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Phone Number (SMS / WhatsApp)
+              </label>
+              <input
+                type="tel"
+                value={notifPrefs.phoneNumber || ''}
+                onChange={(e) =>
+                  setNotifPrefs({ ...notifPrefs, phoneNumber: e.target.value })
+                }
+                placeholder="+91 98765 43210"
+                className="w-full px-3 py-1.5 border border-rule rounded-md text-xs font-mono bg-surface text-ink placeholder:text-muted/70"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Reminder Channel
+              </label>
+              <select
+                value={notifPrefs.reminderChannel || 'both'}
+                onChange={(e) =>
+                  setNotifPrefs({
+                    ...notifPrefs,
+                    reminderChannel: e.target.value as 'sms' | 'whatsapp' | 'both',
+                  })
+                }
+                className="w-full px-3 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink"
+              >
+                <option value="both">SMS + WhatsApp + Phone Calendar</option>
+                <option value="whatsapp">WhatsApp + Phone Calendar</option>
+                <option value="sms">SMS + Phone Calendar</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-ink mb-1">
+                Reminder Lead Time (minutes before class)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={120}
+                value={notifPrefs.reminderMinutesBefore}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setNotifPrefs({
+                    ...notifPrefs,
+                    reminderMinutesBefore: Number.isFinite(val) ? val : 15,
+                  });
+                }}
+                className="w-full px-3 py-1.5 border border-rule rounded-md text-xs font-mono bg-surface text-ink"
+              />
+            </div>
           </div>
+          <p className="text-[11px] text-muted">
+            Tip: For automatic push alerts directly to your phone without opening the app, sync your college classes &amp; tasks to Google Calendar (with popup/email reminders) or download the Phone Reminders (.ics) file from the Productivity page.
+          </p>
         </div>
 
         <div className="flex justify-end">

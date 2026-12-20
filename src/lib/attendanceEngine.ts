@@ -877,6 +877,8 @@ export interface FreeDayCandidate {
     | 'blocked_lab'
     | 'caution_day';
   eligibleForProductivityLeave: boolean;
+  isWorkingDay: boolean;
+  isMissingWorkingDayTimetable: boolean;
   scheduledClassCount: number;
   safeToSkipAll: boolean;
   hasOneCredit: boolean;
@@ -905,6 +907,7 @@ export function findProductivityDays(
       : maxEnd;
   const dates = eachDateInRange(start, end);
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const fullDayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const subjectMap = new Map(input.subjects.map((s) => [s.id, s]));
   const hasTimetableConfigured = input.subjects.length > 0 && input.timetableSlots.length > 0;
   const forecasts = computeSubjectForecasts(input);
@@ -971,17 +974,20 @@ export function findProductivityDays(
 
     let reason: FreeDayCandidate['reason'] = 'caution_day';
     let eligibleForProductivityLeave = false;
+    let isMissingWorkingDayTimetable = false;
     let blockReasonText: string | null = null;
 
     if (sim.isHoliday && activeClasses.length === 0) {
       reason = 'holiday';
       eligibleForProductivityLeave = true;
     } else if (activeClasses.length === 0) {
-      if (sim.isWorkingDay && !hasTimetableConfigured) {
+      if (sim.isWorkingDay) {
         reason = 'caution_day';
         eligibleForProductivityLeave = false;
-        blockReasonText =
-          'Set up your subjects and weekly timetable before claiming a college working day as free.';
+        isMissingWorkingDayTimetable = true;
+        blockReasonText = !hasTimetableConfigured
+          ? 'Set up your subjects and weekly timetable before claiming a college working day as free.'
+          : `${fullDayNames[dow]} is marked as a college working day, but no ${dayNames[dow]} classes are entered yet. Add your ${dayNames[dow]} timetable first so you don't accidentally miss classes and drop to 0% attendance.`;
       } else {
         reason = 'non_working_day';
         eligibleForProductivityLeave = true;
@@ -1007,7 +1013,7 @@ export function findProductivityDays(
       reason = 'caution_day';
       eligibleForProductivityLeave = false;
       if (uninitializedSubjectNames.length > 0) {
-        blockReasonText = `No baseline classes logged yet for ${uninitializedSubjectNames.join(', ')} — cannot confirm ≥75% attendance.`;
+        blockReasonText = `No baseline classes logged yet for ${uninitializedSubjectNames.join(', ')} — skipping drops attendance to 0%.`;
       } else if (atRiskSubjectNames.length > 0) {
         blockReasonText = `Skipping drops ${atRiskSubjectNames.join(', ')} below ${minOverallThreshold}% attendance.`;
       } else {
@@ -1020,6 +1026,8 @@ export function findProductivityDays(
       dayName: dayNames[dow],
       reason,
       eligibleForProductivityLeave,
+      isWorkingDay: sim.isWorkingDay,
+      isMissingWorkingDayTimetable,
       scheduledClassCount: activeClasses.length,
       safeToSkipAll: eligibleForProductivityLeave,
       hasOneCredit,

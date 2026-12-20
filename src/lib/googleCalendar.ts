@@ -214,12 +214,17 @@ export async function createGoogleCalendarEvent(
     description?: string;
     attendwiseProdId?: number;
     completed?: boolean;
+    reminderMinutes?: number;
   }
 ): Promise<GoogleCalendarEventItem> {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const summary = input.completed ? `[Done] ${input.title}` : input.title;
   const tagLine = input.attendwiseProdId ? `[AttendWise#${input.attendwiseProdId}]` : '';
   const description = [input.description || '', tagLine].filter(Boolean).join('\n').trim();
+  const lead =
+    input.reminderMinutes && Number.isFinite(input.reminderMinutes)
+      ? Math.min(180, Math.max(5, Math.round(input.reminderMinutes)))
+      : 15;
 
   const body: Record<string, unknown> = {
     summary,
@@ -234,6 +239,13 @@ export async function createGoogleCalendarEvent(
         input.endTime > input.startTime ? input.endTime : '23:59'
       ),
       timeZone,
+    },
+    reminders: {
+      useDefault: false,
+      overrides: [
+        { method: 'popup', minutes: lead },
+        { method: 'email', minutes: Math.max(lead, 30) },
+      ],
     },
   };
 
@@ -269,6 +281,7 @@ export async function updateGoogleCalendarEvent(
     endTime?: string;
     description?: string;
     completed?: boolean;
+    reminderMinutes?: number;
   }
 ): Promise<GoogleCalendarEventItem> {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -287,6 +300,16 @@ export async function updateGoogleCalendarEvent(
         input.endTime > input.startTime ? input.endTime : '23:59'
       ),
       timeZone,
+    };
+  }
+  if (input.reminderMinutes && Number.isFinite(input.reminderMinutes)) {
+    const lead = Math.min(180, Math.max(5, Math.round(input.reminderMinutes)));
+    patch.reminders = {
+      useDefault: false,
+      overrides: [
+        { method: 'popup', minutes: lead },
+        { method: 'email', minutes: Math.max(lead, 30) },
+      ],
     };
   }
   if (input.completed !== undefined) {
@@ -368,8 +391,10 @@ export function exportProductivityToIcs(
     endTime: string;
     notes?: string;
     completed?: boolean;
-  }>
+  }>,
+  reminderMinutes: number = 15
 ): string {
+  const lead = Math.min(180, Math.max(5, Math.round(reminderMinutes || 15)));
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -393,10 +418,167 @@ export function exportProductivityToIcs(
     if (ev.notes) {
       lines.push(`DESCRIPTION:${escapeIcsText(ev.notes)}`);
     }
+    if (!ev.completed) {
+      lines.push('BEGIN:VALARM');
+      lines.push(`TRIGGER:-PT${lead}M`);
+      lines.push('ACTION:DISPLAY');
+      lines.push(`DESCRIPTION:${escapeIcsText(`Reminder: ${summary} starts in ${lead} min`)}`);
+      lines.push('END:VALARM');
+    }
     lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');
   return lines.join('\r\n');
+}
+
+export function exportScheduleWithClassesToIcs(
+  classes: Array<{
+    key: string;
+    subjectName: string;
+    subjectCode?: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    room?: string;
+    sessionType?: string;
+  }>,
+  tasks: Array<{
+    id: number;
+    title: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    notes?: string;
+    completed?: boolean;
+  }>,
+  reminderMinutes: number = 15
+): string {
+  const lead = Math.min(180, Math.max(5, Math.round(reminderMinutes || 15)));
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//AttendWise//Classes and Reminders//EN',
+    'CALSCALE:GREGORIAN',
+  ];
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+  for (const cls of classes) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cls.date)) continue;
+    const dtStart = formatCompactDateTime(cls.date, cls.startTime || '09:00');
+    const endHHMM =
+      cls.endTime && cls.startTime && cls.endTime > cls.startTime ? cls.endTime : '10:00';
+    const dtEnd = formatCompactDateTime(cls.date, endHHMM);
+    const title = `[Class] ${cls.subjectName}${cls.subjectCode ? ` (${cls.subjectCode})` : ''}`;
+    const desc = [
+      cls.sessionType ? `Type: ${cls.sessionType}` : '',
+      cls.room ? `Room: ${cls.room}` : '',
+      'College class reminder via AttendWise — attend to protect ≥75% attendance.',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:attendwise-class-${cls.key.replace(/[^a-zA-Z0-9-]/g, '')}@attendwise.app`);
+    lines.push(`DTSTAMP:${stamp}`);
+    lines.push(`DTSTART:${dtStart}`);
+    lines.push(`DTEND:${dtEnd}`);
+    lines.push(`SUMMARY:${escapeIcsText(title)}`);
+    if (cls.room) lines.push(`LOCATION:${escapeIcsText(cls.room)}`);
+    lines.push(`DESCRIPTION:${escapeIcsText(desc)}`);
+    lines.push('BEGIN:VALARM');
+    lines.push(`TRIGGER:-PT${lead}M`);
+    lines.push('ACTION:DISPLAY');
+    lines.push(`DESCRIPTION:${escapeIcsText(`${cls.subjectName} starts in ${lead} min!`)}`);
+    lines.push('END:VALARM');
+    lines.push('END:VEVENT');
+  }
+
+  for (const ev of tasks) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.date)) continue;
+    const dtStart = formatCompactDateTime(ev.date, ev.startTime || '18:00');
+    const endHHMM =
+      ev.endTime && ev.startTime && ev.endTime > ev.startTime ? ev.endTime : '20:00';
+    const dtEnd = formatCompactDateTime(ev.date, endHHMM);
+    const summary = ev.completed ? `[Done] ${ev.title}` : ev.title;
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:attendwise-task-${ev.id}-${dtStart}@attendwise.app`);
+    lines.push(`DTSTAMP:${stamp}`);
+    lines.push(`DTSTART:${dtStart}`);
+    lines.push(`DTEND:${dtEnd}`);
+    lines.push(`SUMMARY:${escapeIcsText(summary)}`);
+    if (ev.notes) lines.push(`DESCRIPTION:${escapeIcsText(ev.notes)}`);
+    if (!ev.completed) {
+      lines.push('BEGIN:VALARM');
+      lines.push(`TRIGGER:-PT${lead}M`);
+      lines.push('ACTION:DISPLAY');
+      lines.push(`DESCRIPTION:${escapeIcsText(`Reminder: ${summary} starts in ${lead} min`)}`);
+      lines.push('END:VALARM');
+    }
+    lines.push('END:VEVENT');
+  }
+
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
+export function buildPhoneReminderMessage(params: {
+  date: string;
+  classes: Array<{
+    subjectName: string;
+    startTime: string;
+    endTime: string;
+    room?: string;
+    sessionType?: string;
+    currentPct?: number | null;
+  }>;
+  tasks: Array<{
+    title: string;
+    startTime: string;
+    endTime: string;
+    completed?: boolean;
+  }>;
+  warningNote?: string | null;
+}): string {
+  const lines: string[] = [`AttendWise Reminder · ${params.date}`];
+  if (params.classes.length > 0) {
+    lines.push('', `College Classes (${params.classes.length}):`);
+    for (const c of params.classes) {
+      const pctText =
+        c.currentPct !== null && c.currentPct !== undefined
+          ? ` [${c.currentPct.toFixed(0)}%]`
+          : ' [0% logged]';
+      const roomText = c.room ? ` @ ${c.room}` : '';
+      const typeTag = c.sessionType === 'lab' ? ' (LAB)' : '';
+      lines.push(`• ${c.startTime}-${c.endTime} ${c.subjectName}${typeTag}${roomText}${pctText}`);
+    }
+  } else {
+    lines.push('', 'College Classes: None scheduled in timetable.');
+  }
+  if (params.warningNote) {
+    lines.push('', `Alert: ${params.warningNote}`);
+  }
+  const activeTasks = params.tasks.filter((t) => !t.completed);
+  if (activeTasks.length > 0) {
+    lines.push('', `Productivity / Events (${activeTasks.length}):`);
+    for (const t of activeTasks) {
+      lines.push(`• ${t.startTime}-${t.endTime} ${t.title}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function normalizePhoneForUrl(rawPhone: string): string {
+  return (rawPhone || '').replace(/[^\d+]/g, '');
+}
+
+export function buildSmsReminderUrl(phoneNumber: string, message: string): string {
+  const cleanPhone = normalizePhoneForUrl(phoneNumber);
+  return `sms:${cleanPhone}?body=${encodeURIComponent(message)}`;
+}
+
+export function buildWhatsAppReminderUrl(phoneNumber: string, message: string): string {
+  const digitsOnly = (phoneNumber || '').replace(/\D/g, '');
+  const base = digitsOnly ? `https://wa.me/${digitsOnly}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(message)}`;
 }
 
 export interface ParsedIcsEvent {

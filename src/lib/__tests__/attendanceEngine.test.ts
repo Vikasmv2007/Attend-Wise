@@ -433,6 +433,8 @@ test('findProductivityDays strictly blocks 1-credit subjects, labs, days below 7
   const thu = days.find((d) => d.date === '2026-12-10')!;
   const sun = days.find((d) => d.date === '2026-12-13')!;
 
+  const sat = days.find((d) => d.date === '2026-12-12')!;
+
   assert.equal(mon.reason, 'attendance_safe_day');
   assert.equal(mon.eligibleForProductivityLeave, true);
 
@@ -444,8 +446,14 @@ test('findProductivityDays strictly blocks 1-credit subjects, labs, days below 7
   assert.equal(wed.eligibleForProductivityLeave, false);
   assert.equal(wed.hasLab, true);
 
-  assert.equal(thu.reason, 'non_working_day');
-  assert.equal(thu.eligibleForProductivityLeave, true);
+  // Thursday is a working weekday with no timetable slots entered yet -> NEVER claim Free Day!
+  assert.equal(thu.reason, 'caution_day');
+  assert.equal(thu.eligibleForProductivityLeave, false);
+  assert.equal(thu.isMissingWorkingDayTimetable, true);
+
+  // Saturday is a non-working weekend day with no extra class -> genuine weekend off
+  assert.equal(sat.reason, 'non_working_day');
+  assert.equal(sat.eligibleForProductivityLeave, true);
 
   // Sunday has an upcoming extra class -> must NEVER show as non_working_day / Free Day!
   assert.notEqual(sun.reason, 'non_working_day');

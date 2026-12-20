@@ -35,6 +35,9 @@ export interface NotificationPreferences {
   holidayAlerts: boolean;
   examReminders: boolean;
   reminderMinutesBefore: number;
+  phoneNumber?: string;
+  phoneRemindersEnabled?: boolean;
+  reminderChannel?: 'sms' | 'whatsapp' | 'both';
 }
 
 export interface LocationSettings {
@@ -54,6 +57,9 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   holidayAlerts: true,
   examReminders: true,
   reminderMinutesBefore: 15,
+  phoneNumber: '',
+  phoneRemindersEnabled: true,
+  reminderChannel: 'both',
 };
 
 export const DEFAULT_LOCATION_SETTINGS: LocationSettings = {
