@@ -6,6 +6,8 @@ import {
   Calendar,
   CalendarOff,
   Check,
+  Eye,
+  EyeOff,
   Home,
   LayoutDashboard,
   Loader2,
@@ -160,6 +162,7 @@ function AttendWiseShell() {
     signUpWithGoogle,
     signInWithEmail,
     signUpWithEmail,
+    resetPasswordForEmail,
     resendVerificationEmail,
     refreshUserSession,
     clearAuthMessages,
@@ -185,6 +188,7 @@ function AttendWiseShell() {
   const [authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [verifyingBusy, setVerifyingBusy] = useState(false);
 
@@ -267,6 +271,8 @@ function AttendWiseShell() {
       setCalendarSyncMessage(null);
       setLocationPrompt(null);
       setLocationTrackingStatus(null);
+      setAuthPassword('');
+      setShowAuthPassword(false);
       notifiedSessionKeysRef.current.clear();
       dismissedPromptKeysRef.current.clear();
     }
@@ -276,6 +282,7 @@ function AttendWiseShell() {
     (mode: 'signin' | 'signup') => {
       clearAuthMessages();
       setAuthPassword('');
+      setShowAuthPassword(false);
       setAuthModalMode(mode);
     },
     [clearAuthMessages]
@@ -288,16 +295,29 @@ function AttendWiseShell() {
       if (authModalMode === 'signup') {
         const ok = await signUpWithEmail(authName, authEmail, authPassword);
         if (ok) {
+          setAuthPassword('');
+          setShowAuthPassword(false);
           setAuthModalMode(null);
           setShowLanding(false);
         }
       } else {
         const ok = await signInWithEmail(authEmail, authPassword);
         if (ok) {
+          setAuthPassword('');
+          setShowAuthPassword(false);
           setAuthModalMode(null);
           setShowLanding(false);
         }
       }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setAuthSubmitting(true);
+    try {
+      await resetPasswordForEmail(authEmail);
     } finally {
       setAuthSubmitting(false);
     }
@@ -1317,7 +1337,11 @@ function AttendWiseShell() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setAuthModalMode(null)}
+                  onClick={() => {
+                    setAuthPassword('');
+                    setShowAuthPassword(false);
+                    setAuthModalMode(null);
+                  }}
                   aria-label="Close authentication modal"
                   className="p-1 text-muted hover:text-ink rounded"
                 >
@@ -1386,6 +1410,8 @@ function AttendWiseShell() {
                     </label>
                     <input
                       type="text"
+                      name="name"
+                      autoComplete="name"
                       required
                       value={authName}
                       onChange={(e) => setAuthName(e.target.value)}
@@ -1401,6 +1427,8 @@ function AttendWiseShell() {
                   </label>
                   <input
                     type="email"
+                    name="email"
+                    autoComplete="email"
                     required
                     value={authEmail}
                     onChange={(e) => setAuthEmail(e.target.value)}
@@ -1410,22 +1438,50 @@ function AttendWiseShell() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-ink mb-1">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={authModalMode === 'signup' ? 8 : 6}
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder={
-                      authModalMode === 'signup'
-                        ? 'Min 8 chars (letters + numbers)'
-                        : 'Enter your password'
-                    }
-                    className="w-full px-3 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-ink">
+                      Password
+                    </label>
+                    {authModalMode === 'signin' && (
+                      <button
+                        type="button"
+                        disabled={authSubmitting}
+                        onClick={handleForgotPassword}
+                        className="text-[11px] font-medium text-accent hover:underline"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showAuthPassword ? 'text' : 'password'}
+                      name="password"
+                      autoComplete={authModalMode === 'signup' ? 'new-password' : 'current-password'}
+                      required
+                      minLength={authModalMode === 'signup' ? 8 : 6}
+                      value={authPassword}
+                      onChange={(e) => setAuthPassword(e.target.value)}
+                      placeholder={
+                        authModalMode === 'signup'
+                          ? 'Min 8 chars (letters + numbers)'
+                          : 'Enter your password'
+                      }
+                      className="w-full pl-3 pr-9 py-2 border border-rule rounded-md text-xs bg-surface text-ink placeholder:text-muted/70"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAuthPassword((prev) => !prev)}
+                      aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                    >
+                      {showAuthPassword ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 <button

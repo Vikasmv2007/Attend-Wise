@@ -77,6 +77,7 @@ interface DiscoveredEventItem {
   category: 'hackathon' | 'coding' | 'project' | 'learning';
   applyUrl: string;
   description: string;
+  sourceName?: string;
   monthBucket?: 'this_month' | 'next_month';
   monthLabel?: string;
 }
@@ -107,10 +108,12 @@ interface Props {
     referenceDate: string;
     topic: string;
     location: string;
+    website?: string;
   }) => Promise<{
     events: DiscoveredEventItem[];
     groundingSources?: Array<{ title?: string; url: string }>;
     sources?: Array<{ title?: string; url: string }>;
+    browsedSites?: string[];
     note?: string;
   }>;
   onMarkSafeLeave: (date: string, reason: string) => Promise<void>;
@@ -181,11 +184,13 @@ export function ProductivityView({
   const [agentBusy, setAgentBusy] = useState(false);
 
   // Live Browser Event Finder state
-  const [eventTopic, setEventTopic] = useState('AI hackathons, developer meetups, coding workshops');
+  const [eventTopic, setEventTopic] = useState('AI, hackathons, developer meetups');
   const [eventLocation, setEventLocation] = useState('Bengaluru / Online');
+  const [eventWebsite, setEventWebsite] = useState('');
   const [searchingEvents, setSearchingEvents] = useState(false);
   const [discoveredEvents, setDiscoveredEvents] = useState<DiscoveredEventItem[]>([]);
   const [groundingSources, setGroundingSources] = useState<Array<{ title: string; url: string }>>([]);
+  const [browsedSites, setBrowsedSites] = useState<string[]>([]);
   const [eventSearchNote, setEventSearchNote] = useState<string | null>(null);
   const [hasSearchedEvents, setHasSearchedEvents] = useState(false);
 
@@ -343,16 +348,23 @@ export function ProductivityView({
     }
   };
 
-  const handleRunLiveEventSearch = async (e?: React.FormEvent) => {
+  const handleRunLiveEventSearch = async (
+    e?: React.FormEvent,
+    overrides?: { topic?: string; website?: string; location?: string }
+  ) => {
     if (e) e.preventDefault();
+    const resolvedTopic = (overrides?.topic ?? eventTopic).trim();
+    const resolvedLocation = (overrides?.location ?? eventLocation).trim();
+    const resolvedWebsite = (overrides?.website ?? eventWebsite).trim();
     setSearchingEvents(true);
     setErrorMsg(null);
     setEventSearchNote(null);
     try {
       const res = await onSearchLiveEvents({
         referenceDate: engineInput.referenceDate,
-        topic: eventTopic.trim() || 'tech hackathons and developer meetups',
-        location: eventLocation.trim() || 'Online',
+        topic: resolvedTopic || 'tech hackathons and developer meetups',
+        location: resolvedLocation || 'Online',
+        website: resolvedWebsite || undefined,
       });
       const thisMonthPrefix = engineInput.referenceDate.slice(0, 7);
       const normalizedEvents: DiscoveredEventItem[] = (res.events || []).map((ev) => ({
@@ -369,6 +381,7 @@ export function ProductivityView({
           .filter((s) => Boolean(s?.url))
           .map((s) => ({ title: s.title || s.url, url: s.url }))
       );
+      setBrowsedSites(res.browsedSites || []);
       setEventSearchNote(res.note || null);
       setHasSearchedEvents(true);
     } catch (err: unknown) {
@@ -781,17 +794,17 @@ export function ProductivityView({
             <Sparkles className="w-4 h-4 text-warn shrink-0" />
           </div>
 
-          <form onSubmit={handleRunLiveEventSearch} className="p-4 border-b border-rule space-y-3 bg-subtle/30">
+          <form onSubmit={(e) => void handleRunLiveEventSearch(e)} className="p-4 border-b border-rule space-y-3 bg-subtle/30">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-medium text-muted mb-1">
-                  Topics / Event Type
+                  Content / Theme / Topic
                 </label>
                 <input
                   type="text"
                   value={eventTopic}
                   onChange={(e) => setEventTopic(e.target.value)}
-                  placeholder="Hackathons, AI meetups, coding talks"
+                  placeholder="e.g. Cybersecurity CTF, Robotics, AI, UI/UX, DSA"
                   className="w-full px-3 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink"
                 />
               </div>
@@ -808,6 +821,85 @@ export function ProductivityView({
                 />
               </div>
             </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-muted mb-1">
+                Specific Website or URL (optional — leave blank to search all platforms)
+              </label>
+              <input
+                type="text"
+                value={eventWebsite}
+                onChange={(e) => setEventWebsite(e.target.value)}
+                placeholder="e.g. unstop.com, devpost.com, lu.ma/bengaluru, ctftime.org, or any https:// site"
+                className="w-full px-3 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted mr-1">
+                  Themes:
+                </span>
+                {[
+                  'AI & Agents',
+                  'Cybersecurity CTF',
+                  'Robotics & IoT',
+                  'DSA / Coding',
+                  'UI/UX Design',
+                  'Web3 / Startups',
+                ].map((presetTopic) => (
+                  <button
+                    key={presetTopic}
+                    type="button"
+                    disabled={searchingEvents}
+                    onClick={() => {
+                      setEventTopic(presetTopic);
+                      void handleRunLiveEventSearch(undefined, { topic: presetTopic });
+                    }}
+                    className={`text-[11px] px-2 py-0.5 border rounded-md transition-colors ${
+                      eventTopic.toLowerCase() === presetTopic.toLowerCase()
+                        ? 'bg-accent-soft border-accent/40 text-accent font-medium'
+                        : 'bg-surface border-rule text-muted hover:text-ink'
+                    }`}
+                  >
+                    {presetTopic}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted mr-1">
+                  Websites:
+                </span>
+                {[
+                  { label: 'All Sites', value: '' },
+                  { label: 'unstop.com', value: 'unstop.com' },
+                  { label: 'devpost.com', value: 'devpost.com' },
+                  { label: 'lu.ma/bengaluru', value: 'lu.ma/bengaluru' },
+                  { label: 'ctftime.org', value: 'ctftime.org' },
+                  { label: 'codeforces.com', value: 'codeforces.com' },
+                  { label: 'gdg.community.dev', value: 'gdg.community.dev' },
+                ].map((siteOpt) => (
+                  <button
+                    key={siteOpt.label}
+                    type="button"
+                    disabled={searchingEvents}
+                    onClick={() => {
+                      setEventWebsite(siteOpt.value);
+                      void handleRunLiveEventSearch(undefined, { website: siteOpt.value });
+                    }}
+                    className={`text-[11px] px-2 py-0.5 border rounded-md transition-colors ${
+                      eventWebsite.trim().toLowerCase() === siteOpt.value.toLowerCase()
+                        ? 'bg-accent-soft border-accent/40 text-accent font-medium'
+                        : 'bg-surface border-rule text-muted hover:text-ink'
+                    }`}
+                  >
+                    {siteOpt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={searchingEvents}
@@ -816,7 +908,7 @@ export function ProductivityView({
               {searchingEvents ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Searching Web Events…
+                  Browsing Websites for Events…
                 </>
               ) : (
                 <>
@@ -828,6 +920,13 @@ export function ProductivityView({
           </form>
 
           <div className="p-4 space-y-4 max-h-[420px] overflow-y-auto">
+            {hasSearchedEvents && browsedSites.length > 0 && (
+              <div className="text-[11px] text-muted flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-ink">Browsed live:</span>
+                <span className="font-mono">{browsedSites.join(' · ')}</span>
+              </div>
+            )}
+
             {eventSearchNote && (
               <div className="p-3 text-xs text-warn bg-warn-soft border border-warn/30 rounded-md">
                 {eventSearchNote}
@@ -837,11 +936,11 @@ export function ProductivityView({
             {!hasSearchedEvents ? (
               <div className="py-8 text-center text-xs text-muted space-y-1.5">
                 <Globe className="w-6 h-6 text-muted/60 mx-auto" />
-                <p>Click &ldquo;Search Upcoming Events&rdquo; to find real evening &amp; weekend tech events for this month and next month.</p>
+                <p>Type any theme or website (like unstop.com, devpost.com, lu.ma/bengaluru, or ctftime.org) and click &ldquo;Search Upcoming Events&rdquo;.</p>
               </div>
             ) : discoveredEvents.length === 0 ? (
               <div className="py-8 text-center text-xs text-muted">
-                No upcoming verified events returned for this query. Try broadening the topic or city.
+                No upcoming verified events returned for this query. Try broadening the theme or leaving Website blank.
               </div>
             ) : (
               <>
@@ -875,6 +974,7 @@ export function ProductivityView({
                                   <span className="font-sans">
                                     {ev.organizer ? `${ev.organizer} · ` : ''}
                                     {ev.location || ev.venue || 'Online'}
+                                    {ev.sourceName ? ` · via ${ev.sourceName}` : ''}
                                   </span>
                                 </div>
                               </div>

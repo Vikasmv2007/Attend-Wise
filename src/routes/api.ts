@@ -1439,11 +1439,13 @@ apiRouter.post('/productivity/search-events', aiParseRateLimiter, async (req: Au
       : new Date().toISOString().slice(0, 10);
     const topic = typeof b.topic === 'string' ? b.topic.slice(0, 200) : '';
     const location = typeof b.location === 'string' ? b.location.slice(0, 120) : '';
+    const website = typeof b.website === 'string' ? b.website.slice(0, 300) : '';
 
     const results = await searchUpcomingEvents({
       referenceDate,
       topic,
       location,
+      website,
     });
     res.json(results);
   } catch (error: unknown) {

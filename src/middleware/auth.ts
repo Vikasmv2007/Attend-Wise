@@ -139,7 +139,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   }
 
   if (decodedToken.email && decodedToken.email_verified === false) {
-    return res.status(401).json({ error: 'Unauthorized: Verified Google email is required' });
+    return res.status(401).json({ error: 'Unauthorized: Verified email address is required' });
   }
 
   try {

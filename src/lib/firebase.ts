@@ -88,10 +88,8 @@ async function testConnection() {
 
 void testConnection();
 
+// Basic Google Sign-In / Sign-Up provider (no sensitive Workspace scopes attached upfront)
 export const googleAuthProvider = new GoogleAuthProvider();
-for (const scope of CALENDAR_SCOPES) {
-  googleAuthProvider.addScope(scope);
-}
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function createCalendarAuthProvider(): GoogleAuthProvider {

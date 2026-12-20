@@ -1,3 +1,5 @@
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { GenerateContentResponse, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import ExcelJS from 'exceljs';
 import { PDFParse } from 'pdf-parse';
@@ -3022,6 +3024,7 @@ export interface DiscoveredWebEvent {
   category: 'hackathon' | 'coding' | 'learning' | 'project';
   applyUrl: string;
   description: string;
+  sourceName?: string;
   monthLabel: string;
   monthBucket: 'this_month' | 'next_month';
 }
@@ -3030,6 +3033,7 @@ export interface EventSearchResult {
   events: DiscoveredWebEvent[];
   sources: Array<{ url: string; title?: string }>;
   groundingSources: Array<{ url: string; title: string }>;
+  browsedSites: string[];
   windowLabel: string;
   note?: string;
 }
@@ -3047,6 +3051,7 @@ interface RawLiveFeedEvent {
   description: string;
   sourceName: string;
   sourceUrl: string;
+  tags?: string[];
 }
 
 function stripHtmlTags(raw: string): string {
@@ -3055,6 +3060,9 @@ function stripHtmlTags(raw: string): string {
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -3071,235 +3079,1089 @@ function parseMonthDayRangeEndISO(rangeStr: string, refYear: number): string | n
   ).padStart(2, '0')}`;
 }
 
+function isPrivateOrDisallowedIp(ip: string): boolean {
+  if (!ip) return true;
+  const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  if (clean === '::1' || clean === '::') return true;
+  if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
+  const mappedV4 = clean.startsWith('::ffff:') ? clean.slice(7) : clean;
+  if (net.isIPv4(mappedV4)) {
+    const parts = mappedV4.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+async function assertSafePublicUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
+    ) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      if (isPrivateOrDisallowedIp(host)) return null;
+      return parsed;
+    }
+    const resolved = await dns.lookup(host, { all: true }).catch(() => []);
+    if (!resolved || resolved.length === 0) return null;
+    if (resolved.some((r) => isPrivateOrDisallowedIp(r.address))) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function safePublicFetchText(
+  rawUrl: string,
+  options?: { accept?: string; timeoutMs?: number; maxBytes?: number }
+): Promise<{ url: string; status: number; text: string; contentType: string } | null> {
+  const timeoutMs = options?.timeoutMs ?? 8000;
+  const maxBytes = options?.maxBytes ?? 1_500_000;
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop < 4; hop++) {
+    const safeUrl = await assertSafePublicUrl(currentUrl);
+    if (!safeUrl) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(safeUrl.toString(), {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: options?.accept || 'text/html,application/json;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return null;
+        currentUrl = new URL(loc, safeUrl).toString();
+        continue;
+      }
+
+      if (!res.ok) return null;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const buf = Buffer.from(await res.arrayBuffer());
+      const sliced = buf.byteLength > maxBytes ? buf.subarray(0, maxBytes) : buf;
+      return {
+        url: safeUrl.toString(),
+        status: res.status,
+        text: sliced.toString('utf8'),
+        contentType,
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function safePublicFetchJson(rawUrl: string): Promise<unknown | null> {
+  const res = await safePublicFetchText(rawUrl, {
+    accept: 'application/json,text/plain;q=0.8',
+    timeoutMs: 8000,
+    maxBytes: 1_500_000,
+  });
+  if (!res) return null;
+  try {
+    return JSON.parse(res.text);
+  } catch {
+    return null;
+  }
+}
+
+const GENERIC_EVENT_STOPWORDS = new Set([
+  'event', 'events', 'upcoming', 'online', 'offline', 'inperson', 'hybrid', 'website', 'site',
+  'find', 'search', 'browse', 'looking', 'for', 'the', 'and', 'with', 'this', 'next', 'month',
+  'months', 'evening', 'weekend', 'free', 'student', 'students', 'college', 'tech', 'developer',
+  'developers', 'meetup', 'meetups', 'workshop', 'workshops', 'hackathon', 'hackathons', 'any',
+  'near', 'around', 'best', 'top', 'good', 'all', 'global', 'india', 'bengaluru', 'bangalore',
+  'go', 'send', 'show', 'give', 'please', 'related', 'topic', 'theme', 'content',
+]);
+
+const TOPIC_SYNONYMS: Record<string, string[]> = {
+  cybersecurity: ['cyber', 'ctf', 'security', 'infosec', 'hacking', 'pentest', 'soc', 'vulnerability', 'malware', 'osint'],
+  cyber: ['cybersecurity', 'ctf', 'security', 'infosec', 'hacking', 'pentest'],
+  ctf: ['cybersecurity', 'security', 'jeopardy', 'attack', 'pwn', 'crypto', 'reverse'],
+  security: ['cybersecurity', 'ctf', 'infosec', 'pentest', 'soc', 'appsec'],
+  ai: ['artificial', 'intelligence', 'genai', 'llm', 'agent', 'agents', 'machine', 'ml', 'rag', 'gemini', 'openai'],
+  ml: ['machine', 'learning', 'deep', 'data', 'ai', 'neural', 'kaggle'],
+  robotics: ['robot', 'ros', 'drone', 'iot', 'embedded', 'arduino', 'hardware', 'mechatronics', 'autonomous'],
+  iot: ['robotics', 'hardware', 'embedded', 'sensor', 'arduino', 'raspberry'],
+  web3: ['blockchain', 'crypto', 'solidity', 'ethereum', 'solana', 'defi', 'smart', 'contract'],
+  blockchain: ['web3', 'crypto', 'solidity', 'ethereum', 'solana', 'defi'],
+  ui: ['ux', 'design', 'figma', 'designathon', 'product', 'prototype', 'wireframe'],
+  ux: ['ui', 'design', 'figma', 'designathon', 'product', 'usability'],
+  design: ['ui', 'ux', 'figma', 'designathon', 'graphic', 'creative', 'prototype'],
+  dsa: ['algorithm', 'algorithms', 'competitive', 'coding', 'codeforces', 'leetcode', 'contest', 'icpc'],
+  competitive: ['dsa', 'algorithm', 'coding', 'codeforces', 'contest', 'cp'],
+  coding: ['code', 'programming', 'developer', 'software', 'dsa', 'algorithm', 'contest', 'build'],
+  cloud: ['aws', 'gcp', 'azure', 'kubernetes', 'docker', 'devops', 'cncf', 'serverless'],
+  devops: ['cloud', 'kubernetes', 'docker', 'ci', 'cd', 'sre', 'linux'],
+  startup: ['founder', 'pitch', 'entrepreneurship', 'venture', 'saas', 'product', 'bplan'],
+  finance: ['fintech', 'quant', 'trading', 'case', 'business', 'valuation', 'economics'],
+  data: ['analytics', 'science', 'sql', 'python', 'ml', 'bi', 'kaggle'],
+};
+
+interface TopicSearchSignals {
+  cleanedTopic: string;
+  targetUrl: string | null;
+  targetHostname: string | null;
+  subQueries: string[];
+  coreTerms: string[];
+  expandedTerms: string[];
+  locWords: string[];
+  wantsCyber: boolean;
+  wantsCodingCp: boolean;
+}
+
+function parseTargetWebsiteAndTopic(rawTopic: string, rawWebsite: string, rawLocation: string): TopicSearchSignals {
+  let websiteCandidate = (rawWebsite || '').trim();
+  let topicText = (rawTopic || '').trim();
+
+  // Detect URL or domain typed directly inside topic if website input wasn't given
+  if (!websiteCandidate && topicText) {
+    const urlMatch = topicText.match(/https?:\/\/[^\s,]+/i);
+    if (urlMatch) {
+      websiteCandidate = urlMatch[0];
+      topicText = topicText.replace(urlMatch[0], ' ').trim();
+    } else {
+      const domainMatch = topicText.match(
+        /\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|dev|io|co|in|net|edu|ma|ai|tech)(?:\/[^\s,]*)?)\b/i
+      );
+      if (domainMatch && !/\b(?:node\.js|next\.js|react\.js|vue\.js|three\.js|express\.js)\b/i.test(domainMatch[1])) {
+        websiteCandidate = domainMatch[1];
+        topicText = topicText.replace(domainMatch[0], ' ').trim();
+      }
+    }
+  }
+
+  // Clean noise phrases if user wrote "browse unstop.com for cybersecurity"
+  topicText = topicText
+    .replace(/\b(?:go to|browse|search on|open|visit|website|site)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let targetUrl: string | null = null;
+  let targetHostname: string | null = null;
+  if (websiteCandidate) {
+    const prefixed = /^https?:\/\//i.test(websiteCandidate)
+      ? websiteCandidate
+      : `https://${websiteCandidate}`;
+    try {
+      const parsed = new URL(prefixed);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname.includes('.')) {
+        targetUrl = parsed.toString();
+        targetHostname = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+      }
+    } catch {
+      targetUrl = null;
+      targetHostname = null;
+    }
+  }
+
+  const rawPhrases = topicText
+    .split(/[,;/|]+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2);
+
+  const tokens = topicText
+    .toLowerCase()
+    .split(/[^a-z0-9+#]+/)
+    .filter((w) => w.length >= 2);
+
+  const coreTerms = Array.from(
+    new Set(tokens.filter((t) => !GENERIC_EVENT_STOPWORDS.has(t)))
+  );
+
+  const expandedSet = new Set<string>(coreTerms);
+  for (const term of coreTerms) {
+    const syns = TOPIC_SYNONYMS[term];
+    if (syns) {
+      for (const s of syns) expandedSet.add(s);
+    }
+  }
+
+  // Build concise search sub-queries for API ?search= parameters
+  const subQueryCandidates: string[] = [];
+  for (const p of rawPhrases) {
+    const phraseWords = p
+      .toLowerCase()
+      .split(/[^a-z0-9+#]+/)
+      .filter((w) => w.length >= 2 && !GENERIC_EVENT_STOPWORDS.has(w));
+    if (phraseWords.length > 0) {
+      subQueryCandidates.push(phraseWords.slice(0, 3).join(' '));
+    }
+  }
+  if (subQueryCandidates.length === 0 && coreTerms.length > 0) {
+    subQueryCandidates.push(coreTerms.slice(0, 2).join(' '));
+  }
+  if (coreTerms.length > 1) {
+    subQueryCandidates.push(coreTerms[0]);
+  }
+  const subQueries = Array.from(new Set(subQueryCandidates.filter(Boolean))).slice(0, 3);
+
+  const locWords = (rawLocation || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && w !== 'online' && w !== 'global' && w !== 'hybrid' && w !== 'mode');
+
+  const allLower = `${topicText} ${targetHostname || ''}`.toLowerCase();
+  const wantsCyber = /\b(cyber|cybersecurity|ctf|security|infosec|hack|pentest|bug\s*bounty|ctftime)\b/i.test(allLower);
+  const wantsCodingCp = /\b(dsa|competitive|codeforces|icpc|algorithm|coding\s*contest|cp)\b/i.test(allLower);
+
+  return {
+    cleanedTopic: topicText,
+    targetUrl,
+    targetHostname,
+    subQueries,
+    coreTerms,
+    expandedTerms: Array.from(expandedSet),
+    locWords,
+    wantsCyber,
+    wantsCodingCp,
+  };
+}
+
+function inferCategoryFromText(text: string): 'hackathon' | 'coding' | 'learning' | 'project' {
+  const lower = text.toLowerCase();
+  if (/hack|ideathon|buildathon|ctf|designathon|innovation/.test(lower)) return 'hackathon';
+  if (/workshop|bootcamp|webinar|seminar|talk|conference|summit|session|study/.test(lower)) return 'learning';
+  if (/project|open\s*source|sprint|maker/.test(lower)) return 'project';
+  return 'coding';
+}
+
+function extractDateTimeFromIsoOrText(
+  raw: string,
+  refYear: number
+): { date: string; time: string } | null {
+  if (!raw) return null;
+  const isoMatch = raw.match(/(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?/);
+  if (isoMatch) {
+    return {
+      date: isoMatch[1],
+      time: isoMatch[2] || '18:00',
+    };
+  }
+  const normalized = normalizeDateString(raw, refYear);
+  if (normalized) {
+    return { date: normalized, time: '18:00' };
+  }
+  return null;
+}
+
+function extractJsonLdEventsFromHtml(
+  html: string,
+  pageUrl: string,
+  refDate: string,
+  windowEndISO: string,
+  refYear: number
+): RawLiveFeedEvent[] {
+  const results: RawLiveFeedEvent[] = [];
+  const host = (() => {
+    try {
+      return new URL(pageUrl).hostname.replace(/^www\./i, '');
+    } catch {
+      return 'Web';
+    }
+  })();
+
+  const visitNode = (node: unknown) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      node.forEach(visitNode);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    const obj = node as Record<string, unknown>;
+
+    if (Array.isArray(obj['@graph'])) visitNode(obj['@graph']);
+    if (Array.isArray(obj.itemListElement)) visitNode(obj.itemListElement);
+    if (Array.isArray(obj.events)) visitNode(obj.events);
+    if (obj.item && typeof obj.item === 'object') visitNode(obj.item);
+
+    const rawType = String(obj['@type'] || '');
+    const isEvent = /Event|Hackathon|EducationEvent|SocialEvent|BusinessEvent/i.test(rawType);
+    if (!isEvent) return;
+
+    const title = stripHtmlTags(String(obj.name || obj.headline || '')).slice(0, 140);
+    if (!title) return;
+
+    const parsedStart = extractDateTimeFromIsoOrText(String(obj.startDate || ''), refYear);
+    if (!parsedStart || parsedStart.date < refDate || parsedStart.date > windowEndISO) return;
+
+    const parsedEnd = extractDateTimeFromIsoOrText(String(obj.endDate || ''), refYear);
+    let applyUrl = String(obj.url || obj['@id'] || pageUrl).trim();
+    try {
+      applyUrl = new URL(applyUrl, pageUrl).toString();
+    } catch {
+      applyUrl = pageUrl;
+    }
+    if (!/^https?:\/\//i.test(applyUrl)) return;
+
+    let venue = 'Online';
+    let mode: 'online' | 'in-person' | 'hybrid' = 'online';
+    const attMode = String(obj.eventAttendanceMode || '').toLowerCase();
+    if (attMode.includes('offline')) mode = 'in-person';
+    else if (attMode.includes('mixed')) mode = 'hybrid';
+
+    const loc = obj.location;
+    if (typeof loc === 'string') {
+      venue = stripHtmlTags(loc) || venue;
+    } else if (loc && typeof loc === 'object') {
+      const locObj = loc as Record<string, unknown>;
+      const addr = locObj.address && typeof locObj.address === 'object'
+        ? (locObj.address as Record<string, unknown>)
+        : null;
+      const parts = [
+        locObj.name ? String(locObj.name) : '',
+        addr?.addressLocality ? String(addr.addressLocality) : '',
+        addr?.addressCountry ? String(addr.addressCountry) : '',
+      ].filter(Boolean);
+      if (parts.length > 0) venue = stripHtmlTags(parts.join(', ')).slice(0, 90);
+      if (String(locObj['@type'] || '').toLowerCase() === 'virtual') mode = 'online';
+    }
+
+    const orgObj = obj.organizer && typeof obj.organizer === 'object'
+      ? (obj.organizer as Record<string, unknown>)
+      : null;
+    const organizer = stripHtmlTags(String(orgObj?.name || obj.organizer || host)).slice(0, 80);
+    const description = stripHtmlTags(String(obj.description || '')).slice(0, 240);
+
+    const startTime =
+      parsedStart.time >= '17:00' && parsedStart.time <= '21:30' ? parsedStart.time : '18:00';
+    let endTime = parsedEnd?.time || '20:30';
+    if (endTime <= startTime || startTime === '18:00') endTime = '20:30';
+
+    results.push({
+      title,
+      date: parsedStart.date,
+      startTime,
+      endTime,
+      venue,
+      organizer: organizer || host,
+      mode,
+      category: inferCategoryFromText(`${title} ${description}`),
+      applyUrl,
+      description: description || `Event listed on ${host}.`,
+      sourceName: host,
+      sourceUrl: pageUrl,
+    });
+  };
+
+  const ldMatches = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const m of ldMatches) {
+    try {
+      const json = JSON.parse(m[1].trim());
+      visitNode(json);
+    } catch {
+      // Ignore malformed JSON-LD script blocks
+    }
+  }
+
+  // Also inspect Next.js __NEXT_DATA__ embedded events (e.g. Luma, modern event platforms)
+  const ndMatch = html.match(/<script[^>]+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (ndMatch && results.length === 0) {
+    try {
+      const ndJson = JSON.parse(ndMatch[1]);
+      const visitNext = (val: unknown, depth = 0) => {
+        if (!val || depth > 6) return;
+        if (Array.isArray(val)) {
+          for (const item of val) visitNext(item, depth + 1);
+          return;
+        }
+        if (typeof val !== 'object') return;
+        const rec = val as Record<string, unknown>;
+        const evObj = rec.event && typeof rec.event === 'object'
+          ? (rec.event as Record<string, unknown>)
+          : rec;
+        const evTitle = String(evObj.name || evObj.title || '').trim();
+        const evStart = String(evObj.start_at || evObj.startDate || '').trim();
+        const slugUrl = String(evObj.url || '');
+        if (evTitle && /^\d{4}-\d{2}-\d{2}/.test(evStart)) {
+          const parsed = extractDateTimeFromIsoOrText(evStart, refYear);
+          if (parsed && parsed.date >= refDate && parsed.date <= windowEndISO) {
+            let applyUrl = pageUrl;
+            if (slugUrl) {
+              try {
+                applyUrl = new URL(slugUrl.startsWith('http') ? slugUrl : `/${slugUrl.replace(/^\//, '')}`, pageUrl).toString();
+              } catch {
+                applyUrl = pageUrl;
+              }
+            }
+            const locType = String(evObj.location_type || '').toLowerCase();
+            results.push({
+              title: evTitle.slice(0, 140),
+              date: parsed.date,
+              startTime: parsed.time >= '17:00' && parsed.time <= '21:30' ? parsed.time : '18:00',
+              endTime: '20:30',
+              venue: locType === 'online' ? 'Online' : String((evObj.geo_address_info as Record<string, unknown> | undefined)?.city || host),
+              organizer: host,
+              mode: locType === 'online' ? 'online' : 'in-person',
+              category: inferCategoryFromText(evTitle),
+              applyUrl,
+              description: stripHtmlTags(String(evObj.description || '')).slice(0, 220) || `Event on ${host}.`,
+              sourceName: host,
+              sourceUrl: pageUrl,
+            });
+          }
+        }
+        for (const k of Object.keys(rec)) {
+          if (k === 'events' || k === 'initialData' || k === 'data' || k === 'pageProps' || k === 'props' || k === 'items') {
+            visitNext(rec[k], depth + 1);
+          }
+        }
+      };
+      visitNext(ndJson);
+    } catch {
+      // Ignore malformed __NEXT_DATA__
+    }
+  }
+
+  return results;
+}
+
+function extractAnchorEventsFromHtml(
+  html: string,
+  pageUrl: string,
+  refDate: string,
+  windowEndISO: string,
+  refYear: number
+): { directEvents: RawLiveFeedEvent[]; followUpLinks: string[] } {
+  const directEvents: RawLiveFeedEvent[] = [];
+  const followUpLinks: string[] = [];
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(pageUrl);
+  } catch {
+    return { directEvents, followUpLinks };
+  }
+  const host = baseUrl.hostname.replace(/^www\./i, '');
+
+  const seenUrls = new Set<string>();
+  const anchorRegex = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]{1,1200}?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = anchorRegex.exec(html)) !== null) {
+    const rawHref = match[1].trim();
+    if (!rawHref || /^(?:javascript:|mailto:|tel:)/i.test(rawHref)) continue;
+    let absUrl: string;
+    try {
+      const resolved = new URL(rawHref, baseUrl);
+      if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') continue;
+      absUrl = resolved.toString();
+    } catch {
+      continue;
+    }
+    if (seenUrls.has(absUrl)) continue;
+    seenUrls.add(absUrl);
+
+    const anchorText = stripHtmlTags(match[2]).slice(0, 180);
+    if (anchorText.length < 6) continue;
+
+    // Look at nearby snippet (+/- 220 chars around link) for date clues
+    const startIdx = Math.max(0, match.index - 120);
+    const endIdx = Math.min(html.length, match.index + match[0].length + 220);
+    const nearbyText = stripHtmlTags(html.slice(startIdx, endIdx));
+
+    const dateMatch = nearbyText.match(
+      /\b(\d{4}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:,?\s*\d{4})?|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?:,?\s*\d{4})?)\b/i
+    );
+    if (dateMatch) {
+      const normDate = normalizeDateString(dateMatch[1], refYear);
+      if (normDate && normDate >= refDate && normDate <= windowEndISO) {
+        directEvents.push({
+          title: anchorText.slice(0, 120),
+          date: normDate,
+          startTime: '18:00',
+          endTime: '20:30',
+          venue: host,
+          organizer: host,
+          mode: /online|virtual|zoom/i.test(nearbyText) ? 'online' : 'hybrid',
+          category: inferCategoryFromText(`${anchorText} ${nearbyText}`),
+          applyUrl: absUrl,
+          description: nearbyText.slice(0, 220),
+          sourceName: host,
+          sourceUrl: pageUrl,
+        });
+        continue;
+      }
+    }
+
+    // Collect promising same-host event links for shallow inspection
+    try {
+      const linkHost = new URL(absUrl).hostname.replace(/^www\./i, '');
+      if (
+        linkHost === host &&
+        /(?:event|hack|workshop|meetup|competition|contest|summit|conference|e\/|p\/)/i.test(absUrl + ' ' + anchorText) &&
+        followUpLinks.length < 10
+      ) {
+        followUpLinks.push(absUrl);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return { directEvents, followUpLinks };
+}
+
+async function crawlCustomWebsiteForEvents(
+  targetUrl: string,
+  refDate: string,
+  windowEndISO: string,
+  signals: TopicSearchSignals
+): Promise<{ events: RawLiveFeedEvent[]; sources: Array<{ url: string; title: string }> }> {
+  const events: RawLiveFeedEvent[] = [];
+  const sources: Array<{ url: string; title: string }> = [];
+  const refYear = Number(refDate.slice(0, 4)) || new Date().getUTCFullYear();
+
+  const page = await safePublicFetchText(targetUrl);
+  if (!page) return { events, sources };
+
+  const titleMatch = page.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const pageTitle = titleMatch ? stripHtmlTags(titleMatch[1]).slice(0, 90) : (signals.targetHostname || 'Target Website');
+  sources.push({ url: page.url, title: pageTitle || signals.targetHostname || page.url });
+
+  // 1. Extract structured JSON-LD & __NEXT_DATA__ events
+  const ldEvents = extractJsonLdEventsFromHtml(page.text, page.url, refDate, windowEndISO, refYear);
+  events.push(...ldEvents);
+
+  // 2. Extract HTML link cards with dates + inspect up to 4 candidate sub-pages if needed
+  const { directEvents, followUpLinks } = extractAnchorEventsFromHtml(
+    page.text,
+    page.url,
+    refDate,
+    windowEndISO,
+    refYear
+  );
+  events.push(...directEvents);
+
+  if (events.length < 4 && followUpLinks.length > 0) {
+    const prioritizedLinks = followUpLinks
+      .sort((a, b) => {
+        const aHits = signals.expandedTerms.filter((t) => a.toLowerCase().includes(t)).length;
+        const bHits = signals.expandedTerms.filter((t) => b.toLowerCase().includes(t)).length;
+        return bHits - aHits;
+      })
+      .slice(0, 4);
+
+    const subPages = await Promise.all(prioritizedLinks.map((u) => safePublicFetchText(u, { timeoutMs: 5000 })));
+    for (const sp of subPages) {
+      if (!sp) continue;
+      const subLd = extractJsonLdEventsFromHtml(sp.text, sp.url, refDate, windowEndISO, refYear);
+      events.push(...subLd);
+    }
+  }
+
+  return { events, sources };
+}
+
 async function fetchLivePublicTechEvents(
   refDate: string,
   windowEndISO: string,
-  topicQuery: string,
-  locationQuery: string
+  signals: TopicSearchSignals
 ): Promise<{
   candidates: RawLiveFeedEvent[];
   sources: Array<{ url: string; title: string }>;
+  browsedSites: string[];
 }> {
   const candidates: RawLiveFeedEvent[] = [];
   const sourceMap = new Map<string, string>();
+  const browsedSet = new Set<string>();
   const refYear = Number(refDate.slice(0, 4)) || new Date().getUTCFullYear();
 
-  const fetchJson = async (url: string): Promise<unknown | null> => {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      try {
-        const res = await fetch(url, {
-          headers: { 'User-Agent': 'AttendWise/1.0' },
-          signal: controller.signal,
-        });
-        if (!res.ok) return null;
-        return await res.json();
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch {
-      return null;
-    }
-  };
+  const targetHost = signals.targetHostname || '';
+  const hasExplicitSite = Boolean(targetHost);
+  const queryList = signals.subQueries.length > 0 ? signals.subQueries : [''];
 
-  const locWords = locationQuery
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 3 && w !== 'online' && w !== 'global' && w !== 'hybrid');
-  const locSearchParam = locWords[0] ? `&search=${encodeURIComponent(locWords[0])}` : '';
+  const isTarget = (domain: string) =>
+    !hasExplicitSite || targetHost === domain || targetHost.endsWith(`.${domain}`);
 
-  const [devpostData, gdgGlobalData, gdgLocalData, devfolioData] = await Promise.all([
-    fetchJson('https://devpost.com/api/hackathons?status[]=upcoming&status[]=open'),
-    fetchJson('https://gdg.community.dev/api/event_slim/?status=Live&page_size=30'),
-    locSearchParam
-      ? fetchJson(`https://gdg.community.dev/api/event_slim/?status=Live&page_size=20${locSearchParam}`)
-      : Promise.resolve(null),
-    fetchJson('https://api.devfolio.co/api/hackathons?filter=application_open&page=1&limit=20'),
-  ]);
+  const tasks: Array<Promise<void>> = [];
 
-  // 1. Parse Devpost Hackathons
-  if (devpostData && typeof devpostData === 'object') {
-    const list = (devpostData as { hackathons?: Array<Record<string, unknown>> }).hackathons || [];
-    if (list.length > 0) {
-      sourceMap.set('https://devpost.com/hackathons', 'Devpost Upcoming Hackathons');
-    }
-    for (const h of list) {
-      const title = String(h.title || '').trim();
-      const applyUrl = String(h.url || '').trim();
-      if (!title || !/^https?:\/\//i.test(applyUrl)) continue;
-      const period = String(h.submission_period_dates || '');
-      const parsedEnd = parseMonthDayRangeEndISO(period, refYear);
-      const date = parsedEnd && parsedEnd >= refDate && parsedEnd <= windowEndISO
-        ? parsedEnd
-        : refDate;
-      if (date < refDate || date > windowEndISO) continue;
-      const locObj = (h.displayed_location && typeof h.displayed_location === 'object'
-        ? h.displayed_location
-        : {}) as Record<string, unknown>;
-      const venue = String(locObj.location || 'Online').trim();
-      const isOnline = venue.toLowerCase().includes('online');
-      const themes = Array.isArray(h.themes)
-        ? h.themes
-            .map((t) => (t && typeof t === 'object' ? String((t as Record<string, unknown>).name || '') : ''))
-            .filter(Boolean)
-            .slice(0, 3)
-        : [];
-      candidates.push({
-        title,
-        date,
-        startTime: '18:00',
-        endTime: '21:00',
-        venue: venue || 'Online',
-        organizer: 'Devpost',
-        mode: isOnline ? 'online' : 'hybrid',
-        category: 'hackathon',
-        applyUrl,
-        description: [
-          period ? `Schedule: ${period}.` : '',
-          themes.length > 0 ? `Themes: ${themes.join(', ')}.` : '',
-          String(h.time_left_to_submission || '').trim(),
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .slice(0, 240),
-        sourceName: 'Devpost Hackathons',
-        sourceUrl: 'https://devpost.com/hackathons',
-      });
+  // 0. If user specified ANY website URL/domain directly (including Luma city/topic pages or external event websites), crawl it!
+  if (signals.targetUrl) {
+    browsedSet.add(targetHost || signals.targetUrl);
+    tasks.push(
+      crawlCustomWebsiteForEvents(signals.targetUrl, refDate, windowEndISO, signals).then((crawled) => {
+        candidates.push(...crawled.events);
+        for (const s of crawled.sources) sourceMap.set(s.url, s.title);
+      })
+    );
+  }
+
+  // 1. Devpost Hackathons — dynamically pass user search terms!
+  if (isTarget('devpost.com')) {
+    browsedSet.add('devpost.com');
+    const devpostTerms = queryList.slice(0, 2);
+    for (const q of devpostTerms) {
+      const apiUrl = q
+        ? `https://devpost.com/api/hackathons?search=${encodeURIComponent(q)}&status[]=upcoming&status[]=open`
+        : 'https://devpost.com/api/hackathons?status[]=upcoming&status[]=open';
+      tasks.push(
+        safePublicFetchJson(apiUrl).then((devpostData) => {
+          if (!devpostData || typeof devpostData !== 'object') return;
+          const list = (devpostData as { hackathons?: Array<Record<string, unknown>> }).hackathons || [];
+          if (list.length > 0) {
+            sourceMap.set(
+              q ? `https://devpost.com/hackathons?search=${encodeURIComponent(q)}` : 'https://devpost.com/hackathons',
+              q ? `Devpost: ${q}` : 'Devpost Hackathons'
+            );
+          }
+          for (const h of list) {
+            const title = String(h.title || '').trim();
+            const applyUrl = String(h.url || '').trim();
+            if (!title || !/^https?:\/\//i.test(applyUrl)) continue;
+            const period = String(h.submission_period_dates || '');
+            const parsedEnd = parseMonthDayRangeEndISO(period, refYear);
+            const date = parsedEnd && parsedEnd >= refDate && parsedEnd <= windowEndISO
+              ? parsedEnd
+              : refDate;
+            if (date < refDate || date > windowEndISO) continue;
+            const locObj = (h.displayed_location && typeof h.displayed_location === 'object'
+              ? h.displayed_location
+              : {}) as Record<string, unknown>;
+            const venue = String(locObj.location || 'Online').trim();
+            const isOnline = venue.toLowerCase().includes('online');
+            const themes = Array.isArray(h.themes)
+              ? h.themes
+                  .map((t) => (t && typeof t === 'object' ? String((t as Record<string, unknown>).name || '') : ''))
+                  .filter(Boolean)
+              : [];
+            candidates.push({
+              title,
+              date,
+              startTime: '18:00',
+              endTime: '21:00',
+              venue: venue || 'Online',
+              organizer: 'Devpost',
+              mode: isOnline ? 'online' : 'hybrid',
+              category: 'hackathon',
+              applyUrl,
+              description: [
+                period ? `Schedule: ${period}.` : '',
+                themes.length > 0 ? `Themes: ${themes.slice(0, 4).join(', ')}.` : '',
+                String(h.time_left_to_submission || '').trim(),
+              ]
+                .filter(Boolean)
+                .join(' ')
+                .slice(0, 240),
+              sourceName: 'devpost.com',
+              sourceUrl: 'https://devpost.com/hackathons',
+              tags: themes,
+            });
+          }
+        })
+      );
     }
   }
 
-  // 2. Parse GDG Community Developer Meetups / Workshops
-  const parseGdgList = (data: unknown) => {
-    if (!data || typeof data !== 'object') return;
-    const results = (data as { results?: Array<Record<string, unknown>> }).results || [];
-    if (results.length > 0) {
-      sourceMap.set('https://gdg.community.dev/', 'Google Developer Groups Events');
-    }
-    for (const g of results) {
-      const title = String(g.title || '').trim();
-      const applyUrl = String(g.static_url || g.url || '').trim();
-      const startIso = String(g.start_date || '');
-      if (!title || !/^https?:\/\//i.test(applyUrl) || !/^\d{4}-\d{2}-\d{2}/.test(startIso)) continue;
-      const startDt = new Date(startIso);
-      if (Number.isNaN(startDt.getTime())) continue;
-      const date = startDt.toISOString().slice(0, 10);
-      if (date < refDate || date > windowEndISO) continue;
+  // 2. Unstop Opportunities — hackathons, workshops, coding competitions, design, robotics, quizzes!
+  if (isTarget('unstop.com')) {
+    browsedSet.add('unstop.com');
+    const unstopTerms = queryList.slice(0, 2);
+    for (const q of unstopTerms) {
+      const apiUrl = `https://unstop.com/api/public/opportunity/search-result?opportunity=all&searchTerm=${encodeURIComponent(q)}&page=1&per_page=20`;
+      tasks.push(
+        safePublicFetchJson(apiUrl).then((unstopData) => {
+          if (!unstopData || typeof unstopData !== 'object') return;
+          const inner = (unstopData as { data?: { data?: Array<Record<string, unknown>> } }).data;
+          const list = inner?.data || [];
+          if (list.length > 0) {
+            sourceMap.set(
+              q ? `https://unstop.com/hackathons?search=${encodeURIComponent(q)}` : 'https://unstop.com/',
+              q ? `Unstop: ${q}` : 'Unstop Opportunities'
+            );
+          }
+          for (const u of list) {
+            const title = stripHtmlTags(String(u.title || '')).slice(0, 140);
+            const seoUrl = String(u.seo_url || '').trim();
+            const pubUrl = String(u.public_url || '').trim();
+            const applyUrl = /^https?:\/\//i.test(seoUrl)
+              ? seoUrl
+              : pubUrl
+              ? `https://unstop.com/${pubUrl.replace(/^\//, '')}`
+              : '';
+            if (!title || !applyUrl) continue;
 
-      const rawHH = startDt.getUTCHours();
-      const rawMM = startDt.getUTCMinutes();
-      const endDt = g.end_date ? new Date(String(g.end_date)) : null;
-      const startTime =
-        rawHH >= 17 && rawHH <= 21
-          ? `${String(rawHH).padStart(2, '0')}:${String(rawMM).padStart(2, '0')}`
-          : '18:00';
-      let endTime =
-        endDt && !Number.isNaN(endDt.getTime()) && rawHH >= 17 && rawHH <= 21
-          ? `${String(endDt.getUTCHours()).padStart(2, '0')}:${String(endDt.getUTCMinutes()).padStart(2, '0')}`
-          : '20:00';
-      if (endTime <= startTime) endTime = '20:30';
+            const regReq = (u.regnRequirements && typeof u.regnRequirements === 'object'
+              ? u.regnRequirements
+              : {}) as Record<string, unknown>;
+            const rawDate = String(regReq.end_regn_dt || u.end_date || '');
+            const dateMatch = rawDate.match(/\d{4}-\d{2}-\d{2}/);
+            const date = dateMatch ? dateMatch[0] : '';
+            if (!date || date < refDate || date > windowEndISO) continue;
 
-      const aud = String(g.audience_type || '').toUpperCase();
-      const mode: 'online' | 'in-person' | 'hybrid' = aud.includes('HYBRID')
-        ? 'hybrid'
-        : aud.includes('VIRTUAL') || aud.includes('ONLINE')
-        ? 'online'
-        : 'in-person';
+            const region = String(u.region || '').toLowerCase();
+            const mode: 'online' | 'in-person' | 'hybrid' =
+              region === 'online' ? 'online' : region === 'offline' ? 'in-person' : 'hybrid';
+            const orgObj = (u.organisation && typeof u.organisation === 'object'
+              ? u.organisation
+              : {}) as Record<string, unknown>;
+            const organizer = stripHtmlTags(String(orgObj.name || 'Unstop')).slice(0, 90);
+            const desc = stripHtmlTags(String(u.details || '')).slice(0, 220);
+            const typeStr = String(u.type || u.subtype || '').toLowerCase();
+            const locList = Array.isArray(u.locations)
+              ? u.locations.map((x) => String(x || '')).filter(Boolean).join(', ')
+              : '';
+            const venue = mode === 'online' ? 'Online (Unstop)' : locList || organizer || 'India / Campus';
 
-      const desc = stripHtmlTags(String(g.description_translated || g.description || '')).slice(0, 220);
-      const chapter = String(g.chapter_title || 'GDG Chapter').trim();
-      candidates.push({
-        title,
-        date,
-        startTime,
-        endTime,
-        venue: mode === 'online' ? 'Online (GDG Virtual)' : chapter,
-        organizer: chapter,
-        mode,
-        category: /hack/i.test(title) ? 'hackathon' : /workshop|build|code|rag|ai/i.test(title) ? 'learning' : 'coding',
-        applyUrl,
-        description: desc || `${chapter} developer session.`,
-        sourceName: 'GDG Community',
-        sourceUrl: 'https://gdg.community.dev/',
-      });
-    }
-  };
-  parseGdgList(gdgLocalData);
-  parseGdgList(gdgGlobalData);
+            const tagNames = Array.isArray(u.tags)
+              ? u.tags.map((t) => (t && typeof t === 'object' ? String((t as Record<string, unknown>).name || '') : String(t || ''))).filter(Boolean)
+              : [];
 
-  // 3. Parse Devfolio Hackathons
-  if (devfolioData && typeof devfolioData === 'object') {
-    const list = (devfolioData as { result?: Array<Record<string, unknown>> }).result || [];
-    if (list.length > 0) {
-      sourceMap.set('https://devfolio.co/hackathons', 'Devfolio Hackathons');
-    }
-    for (const d of list) {
-      const title = String(d.name || '').trim();
-      const slug = String(d.slug || '').trim();
-      const applyUrl = slug ? `https://${slug}.devfolio.co` : '';
-      const startsAt = String(d.starts_at || '');
-      if (!title || !applyUrl || !/^\d{4}-\d{2}-\d{2}/.test(startsAt)) continue;
-      const date = startsAt.slice(0, 10);
-      if (date < refDate || date > windowEndISO) continue;
-      const isOnline = Boolean(d.is_online);
-      const venue = isOnline
-        ? 'Online (Devfolio)'
-        : String(d.city || d.location || 'India / Global').trim().slice(0, 100);
-      const desc = stripHtmlTags(String(d.tagline || d.desc || '')).slice(0, 220);
-      candidates.push({
-        title,
-        date,
-        startTime: '18:00',
-        endTime: '21:00',
-        venue,
-        organizer: 'Devfolio',
-        mode: isOnline ? 'online' : 'in-person',
-        category: 'hackathon',
-        applyUrl,
-        description: desc || 'Open registration student & developer hackathon.',
-        sourceName: 'Devfolio',
-        sourceUrl: 'https://devfolio.co/hackathons',
-      });
+            candidates.push({
+              title,
+              date,
+              startTime: '18:00',
+              endTime: '20:30',
+              venue,
+              organizer,
+              mode,
+              category: inferCategoryFromText(`${typeStr} ${title}`),
+              applyUrl,
+              description: desc || `${typeStr || 'Competition'} hosted by ${organizer}.`,
+              sourceName: 'unstop.com',
+              sourceUrl: 'https://unstop.com/',
+              tags: [typeStr, ...tagNames].filter(Boolean),
+            });
+          }
+        })
+      );
     }
   }
 
-  // Deduplicate by title+date and score lightly against topic & location keywords
-  const seen = new Set<string>();
-  const queryTerms = `${topicQuery} ${locationQuery}`
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 3);
+  // 3. Google Developer Groups (GDG Community) — search by topic + location!
+  if (isTarget('gdg.community.dev')) {
+    browsedSet.add('gdg.community.dev');
+    const gdgSearchTerm = signals.subQueries[0] || signals.locWords[0] || '';
+    const gdgUrls = Array.from(
+      new Set([
+        gdgSearchTerm
+          ? `https://gdg.community.dev/api/event_slim/?status=Live&page_size=25&search=${encodeURIComponent(gdgSearchTerm)}`
+          : 'https://gdg.community.dev/api/event_slim/?status=Live&page_size=25',
+        ...(signals.locWords[0]
+          ? [`https://gdg.community.dev/api/event_slim/?status=Live&page_size=20&search=${encodeURIComponent(signals.locWords[0])}`]
+          : []),
+      ])
+    );
 
-  const scored = candidates
-    .filter((c) => {
-      const k = `${c.date}|${c.title.toLowerCase()}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      // Avoid noisy unrelated foreign in-person meetups when user specified a city or Online
-      if (c.mode === 'in-person' && locWords.length > 0) {
-        const hay = `${c.venue} ${c.organizer} ${c.description}`.toLowerCase();
-        const matchesCity = locWords.some((w) => hay.includes(w));
-        if (!matchesCity && !hay.includes('online') && !hay.includes('india')) {
-          return false;
+    for (const gdgUrl of gdgUrls) {
+      tasks.push(
+        safePublicFetchJson(gdgUrl).then((data) => {
+          if (!data || typeof data !== 'object') return;
+          const results = (data as { results?: Array<Record<string, unknown>> }).results || [];
+          if (results.length > 0) {
+            sourceMap.set('https://gdg.community.dev/', 'GDG Community Events');
+          }
+          for (const g of results) {
+            const title = String(g.title || '').trim();
+            const applyUrl = String(g.static_url || g.url || '').trim();
+            const startIso = String(g.start_date || '');
+            if (!title || !/^https?:\/\//i.test(applyUrl) || !/^\d{4}-\d{2}-\d{2}/.test(startIso)) continue;
+            const startDt = new Date(startIso);
+            if (Number.isNaN(startDt.getTime())) continue;
+            const date = startDt.toISOString().slice(0, 10);
+            if (date < refDate || date > windowEndISO) continue;
+
+            const rawHH = startDt.getUTCHours();
+            const rawMM = startDt.getUTCMinutes();
+            const endDt = g.end_date ? new Date(String(g.end_date)) : null;
+            const startTime =
+              rawHH >= 17 && rawHH <= 21
+                ? `${String(rawHH).padStart(2, '0')}:${String(rawMM).padStart(2, '0')}`
+                : '18:00';
+            let endTime =
+              endDt && !Number.isNaN(endDt.getTime()) && rawHH >= 17 && rawHH <= 21
+                ? `${String(endDt.getUTCHours()).padStart(2, '0')}:${String(endDt.getUTCMinutes()).padStart(2, '0')}`
+                : '20:00';
+            if (endTime <= startTime) endTime = '20:30';
+
+            const aud = String(g.audience_type || '').toUpperCase();
+            const mode: 'online' | 'in-person' | 'hybrid' = aud.includes('HYBRID')
+              ? 'hybrid'
+              : aud.includes('VIRTUAL') || aud.includes('ONLINE')
+              ? 'online'
+              : 'in-person';
+
+            const desc = stripHtmlTags(String(g.description_translated || g.description || '')).slice(0, 220);
+            const chapter = String(g.chapter_title || 'GDG Chapter').trim();
+            candidates.push({
+              title,
+              date,
+              startTime,
+              endTime,
+              venue: mode === 'online' ? 'Online (GDG Virtual)' : chapter,
+              organizer: chapter,
+              mode,
+              category: inferCategoryFromText(title),
+              applyUrl,
+              description: desc || `${chapter} developer session.`,
+              sourceName: 'gdg.community.dev',
+              sourceUrl: 'https://gdg.community.dev/',
+            });
+          }
+        })
+      );
+    }
+  }
+
+  // 4. Devfolio Hackathons
+  if (isTarget('devfolio.co')) {
+    browsedSet.add('devfolio.co');
+    tasks.push(
+      safePublicFetchJson('https://api.devfolio.co/api/hackathons?filter=application_open&page=1&limit=25').then(
+        (devfolioData) => {
+          if (!devfolioData || typeof devfolioData !== 'object') return;
+          const list = (devfolioData as { result?: Array<Record<string, unknown>> }).result || [];
+          if (list.length > 0) {
+            sourceMap.set('https://devfolio.co/hackathons', 'Devfolio Hackathons');
+          }
+          for (const d of list) {
+            const title = String(d.name || '').trim();
+            const slug = String(d.slug || '').trim();
+            const applyUrl = slug ? `https://${slug}.devfolio.co` : '';
+            const startsAt = String(d.starts_at || '');
+            if (!title || !applyUrl || !/^\d{4}-\d{2}-\d{2}/.test(startsAt)) continue;
+            const date = startsAt.slice(0, 10);
+            if (date < refDate || date > windowEndISO) continue;
+            const isOnline = Boolean(d.is_online);
+            const venue = isOnline
+              ? 'Online (Devfolio)'
+              : String(d.city || d.location || 'India / Global').trim().slice(0, 100);
+            const desc = stripHtmlTags(String(d.tagline || d.desc || '')).slice(0, 220);
+            candidates.push({
+              title,
+              date,
+              startTime: '18:00',
+              endTime: '21:00',
+              venue,
+              organizer: 'Devfolio',
+              mode: isOnline ? 'online' : 'in-person',
+              category: 'hackathon',
+              applyUrl,
+              description: desc || 'Open registration student & developer hackathon.',
+              sourceName: 'devfolio.co',
+              sourceUrl: 'https://devfolio.co/hackathons',
+            });
+          }
         }
+      )
+    );
+  }
+
+  // 5. CTFtime Cybersecurity Events
+  if (isTarget('ctftime.org') || (!hasExplicitSite && (signals.wantsCyber || signals.coreTerms.length === 0))) {
+    browsedSet.add('ctftime.org');
+    const startEpoch = Math.floor(new Date(`${refDate}T00:00:00Z`).getTime() / 1000);
+    const endEpoch = Math.floor(new Date(`${windowEndISO}T23:59:59Z`).getTime() / 1000);
+    tasks.push(
+      safePublicFetchJson(`https://ctftime.org/api/v1/events/?limit=25&start=${startEpoch}&finish=${endEpoch}`).then(
+        (ctfData) => {
+          if (!Array.isArray(ctfData)) return;
+          if (ctfData.length > 0) sourceMap.set('https://ctftime.org/event/list/upcoming', 'CTFtime Upcoming CTFs');
+          for (const item of ctfData) {
+            if (!item || typeof item !== 'object') continue;
+            const c = item as Record<string, unknown>;
+            const title = String(c.title || '').trim();
+            const applyUrl = String(c.url || c.ctftime_url || '').trim();
+            const startIso = String(c.start || '');
+            if (!title || !/^https?:\/\//i.test(applyUrl) || !/^\d{4}-\d{2}-\d{2}/.test(startIso)) continue;
+            const date = startIso.slice(0, 10);
+            if (date < refDate || date > windowEndISO) continue;
+            const orgArr = Array.isArray(c.organizers) ? c.organizers : [];
+            const orgName =
+              orgArr[0] && typeof orgArr[0] === 'object'
+                ? String((orgArr[0] as Record<string, unknown>).name || 'CTFtime')
+                : 'CTFtime';
+            const onsite = Boolean(c.onsite);
+            const loc = onsite ? String(c.location || 'Onsite') : 'Online (CTFtime)';
+            candidates.push({
+              title,
+              date,
+              startTime: '18:00',
+              endTime: '21:00',
+              venue: loc,
+              organizer: orgName,
+              mode: onsite ? 'in-person' : 'online',
+              category: 'hackathon',
+              applyUrl,
+              description: stripHtmlTags(String(c.description || `${c.format || 'Jeopardy'} cybersecurity CTF challenge.`)).slice(0, 220),
+              sourceName: 'ctftime.org',
+              sourceUrl: String(c.ctftime_url || 'https://ctftime.org/'),
+              tags: ['cybersecurity', 'ctf', 'security', String(c.format || '')].filter(Boolean),
+            });
+          }
+        }
+      )
+    );
+  }
+
+  // 6. Codeforces Competitive Programming Contests
+  if (isTarget('codeforces.com') || (!hasExplicitSite && signals.wantsCodingCp)) {
+    browsedSet.add('codeforces.com');
+    tasks.push(
+      safePublicFetchJson('https://codeforces.com/api/contest.list?gym=false').then((cfData) => {
+        if (!cfData || typeof cfData !== 'object') return;
+        const list = (cfData as { result?: Array<Record<string, unknown>> }).result || [];
+        const upcoming = list.filter((x) => x.phase === 'BEFORE' && typeof x.startTimeSeconds === 'number');
+        if (upcoming.length > 0) sourceMap.set('https://codeforces.com/contests', 'Codeforces Contests');
+        for (const c of upcoming.slice(0, 15)) {
+          const dt = new Date(Number(c.startTimeSeconds) * 1000);
+          const date = dt.toISOString().slice(0, 10);
+          if (date < refDate || date > windowEndISO) continue;
+          const id = c.id;
+          candidates.push({
+            title: String(c.name || 'Codeforces Contest').trim(),
+            date,
+            startTime: '18:00',
+            endTime: '20:00',
+            venue: 'Online (Codeforces)',
+            organizer: 'Codeforces',
+            mode: 'online',
+            category: 'coding',
+            applyUrl: `https://codeforces.com/contest/${id}`,
+            description: 'Live rated competitive programming & algorithms contest (DSA / problem solving).',
+            sourceName: 'codeforces.com',
+            sourceUrl: 'https://codeforces.com/contests',
+            tags: ['coding', 'dsa', 'algorithms', 'competitive programming'],
+          });
+        }
+      })
+    );
+  }
+
+  // 7. Luma City / Tech Discovery pages (lu.ma / luma.com)
+  const wantsLuma =
+    isTarget('lu.ma') ||
+    isTarget('luma.com') ||
+    (!hasExplicitSite &&
+      (signals.locWords.includes('bengaluru') ||
+        signals.locWords.includes('bangalore') ||
+        signals.coreTerms.some((t) => ['ai', 'startup', 'founder', 'design', 'ui', 'ux', 'product', 'web3'].includes(t))));
+
+  if (wantsLuma && !signals.targetUrl?.includes('lu.ma') && !signals.targetUrl?.includes('luma.com')) {
+    browsedSet.add('lu.ma');
+    const lumaPage = signals.locWords.includes('bengaluru') || signals.locWords.includes('bangalore')
+      ? 'https://lu.ma/bengaluru'
+      : 'https://luma.com/discover';
+    tasks.push(
+      crawlCustomWebsiteForEvents(lumaPage, refDate, windowEndISO, signals).then((crawled) => {
+        candidates.push(...crawled.events);
+        for (const s of crawled.sources) sourceMap.set(s.url, s.title);
+      })
+    );
+  }
+
+  await Promise.all(tasks);
+
+  // Deduplicate and score strictly against user's typed content/theme & target website
+  const seen = new Set<string>();
+  const deduped = candidates.filter((c) => {
+    const k = `${c.date}|${c.title.toLowerCase()}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+
+    if (c.mode === 'in-person' && signals.locWords.length > 0) {
+      const hay = `${c.venue} ${c.organizer} ${c.description}`.toLowerCase();
+      const matchesCity = signals.locWords.some((w) => hay.includes(w));
+      if (!matchesCity && !hay.includes('online') && !hay.includes('india')) {
+        return false;
       }
-      return true;
-    })
-    .map((c) => {
-      const hay = `${c.title} ${c.venue} ${c.organizer} ${c.description}`.toLowerCase();
-      let score = 0;
-      for (const term of queryTerms) {
-        if (hay.includes(term)) score += 2;
+    }
+    return true;
+  });
+
+  const scored = deduped.map((c) => {
+    const titleLower = c.title.toLowerCase();
+    const tagsLower = (c.tags || []).join(' ').toLowerCase();
+    const bodyLower = `${c.venue} ${c.organizer} ${c.description}`.toLowerCase();
+    let topicHits = 0;
+    let score = 0;
+
+    for (const term of signals.coreTerms) {
+      if (titleLower.includes(term)) {
+        score += 6;
+        topicHits++;
+      } else if (tagsLower.includes(term)) {
+        score += 4;
+        topicHits++;
+      } else if (bodyLower.includes(term)) {
+        score += 2;
+        topicHits++;
       }
-      if (c.mode === 'online' || c.mode === 'hybrid') score += 2;
-      if (/^[a-z0-9\s\p{P}]+$/iu.test(c.title)) score += 1;
-      return { item: c, score };
-    })
-    .sort((a, b) => b.score - a.score || a.item.date.localeCompare(b.item.date));
+    }
+
+    for (const syn of signals.expandedTerms) {
+      if (signals.coreTerms.includes(syn)) continue;
+      if (titleLower.includes(syn) || tagsLower.includes(syn)) {
+        score += 3;
+        topicHits++;
+      } else if (bodyLower.includes(syn)) {
+        score += 1;
+        topicHits++;
+      }
+    }
+
+    // Website match boost
+    if (targetHost) {
+      try {
+        const applyHost = new URL(c.applyUrl).hostname.replace(/^www\./i, '').toLowerCase();
+        const srcHost = new URL(c.sourceUrl).hostname.replace(/^www\./i, '').toLowerCase();
+        if (applyHost.endsWith(targetHost) || srcHost.endsWith(targetHost)) {
+          score += 10;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (c.mode === 'online' || c.mode === 'hybrid') score += 1;
+    if (/^[a-z0-9\s\p{P}]+$/iu.test(c.title)) score += 1;
+    return { item: c, score, topicHits };
+  });
+
+  // Strict topic relevance rule: when the user typed specific theme/topic keywords,
+  // filter out completely unrelated 0-hit events so off-topic defaults never masquerade as results!
+  const hasSpecificTopic = signals.coreTerms.length > 0;
+  const matchedOnly = hasSpecificTopic
+    ? scored.filter((s) => s.topicHits > 0)
+    : scored;
+
+  const finalPool =
+    matchedOnly.length > 0
+      ? matchedOnly
+      : hasExplicitSite
+      ? scored
+      : [];
+
+  finalPool.sort((a, b) => b.topicHits - a.topicHits || b.score - a.score || a.item.date.localeCompare(b.item.date));
 
   return {
-    candidates: scored.map((s) => s.item),
+    candidates: finalPool.map((s) => s.item),
     sources: Array.from(sourceMap.entries()).map(([url, title]) => ({ url, title })),
+    browsedSites: Array.from(browsedSet),
   };
 }
 
@@ -3307,6 +4169,7 @@ export async function searchUpcomingEvents(params: {
   referenceDate: string;
   topic?: string;
   location?: string;
+  website?: string;
 }): Promise<EventSearchResult> {
   const refDate = /^\d{4}-\d{2}-\d{2}$/.test(params.referenceDate)
     ? params.referenceDate
@@ -3324,7 +4187,12 @@ export async function searchUpcomingEvents(params: {
   const nextMonthName = `${monthNames[nextMonthObj.getUTCMonth()]} ${nextMonthObj.getUTCFullYear()}`;
   const windowEndISO = nextMonthEndObj.toISOString().slice(0, 10);
 
-  const topicStr = params.topic?.trim() || 'coding hackathons, developer meetups, AI workshops, and tech student events';
+  const signals = parseTargetWebsiteAndTopic(
+    params.topic || '',
+    params.website || '',
+    params.location || ''
+  );
+  const topicStr = signals.cleanedTopic || 'coding hackathons, developer meetups, AI workshops, and student tech events';
   const locStr = params.location?.trim() || 'Online and India / global student events';
 
   const finalizeEventList = (
@@ -3383,6 +4251,15 @@ export async function searchUpcomingEvents(params: {
         .trim()
         .slice(0, 100);
 
+      let sourceName = String(ev.sourceName || '').trim();
+      if (!sourceName) {
+        try {
+          sourceName = new URL(applyUrl).hostname.replace(/^www\./i, '');
+        } catch {
+          sourceName = 'Web';
+        }
+      }
+
       events.push({
         id: `web-${date}-${i}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 12)}`,
         title,
@@ -3396,6 +4273,7 @@ export async function searchUpcomingEvents(params: {
         category,
         applyUrl,
         description: String(ev.description || '').trim().slice(0, 260),
+        sourceName,
         monthLabel: `${monthNames[evMonthIdx] || ''} ${evYear}`.trim(),
         monthBucket: date.slice(0, 7) === thisMonthPrefix ? 'this_month' : 'next_month',
       });
@@ -3405,32 +4283,42 @@ export async function searchUpcomingEvents(params: {
     return events;
   };
 
+  // Run live direct browsing + structured platform feeds in parallel with Gemini Google Search (if configured)
+  const liveFeedPromise = fetchLivePublicTechEvents(refDate, windowEndISO, signals);
+
   const ai = getGeminiClient();
+  let geminiEvents: DiscoveredWebEvent[] = [];
+  let geminiSources: Array<{ url: string; title?: string }> = [];
+
   if (ai) {
-    const searchPrompt = `Search the live web for real upcoming EVENING or weekend student tech events, hackathons, coding competitions, and workshops happening between ${refDate} and ${windowEndISO} (${thisMonthName} and ${nextMonthName}).
-Focus query: "${topicStr}" (${locStr}).
-Prefer evening hours (17:00 to 21:30) or online/weekend student hackathons & workshops so a college student can attend without hurting daytime attendance.
+    const siteDirective = signals.targetHostname
+      ? `\nTarget Website Filter: Search specifically on ${signals.targetUrl || signals.targetHostname} (use site:${signals.targetHostname} when searching).`
+      : '';
+    const searchPrompt = `Search the live web for real upcoming EVENING or weekend events, hackathons, competitions, and workshops strictly matching the user's requested content/theme between ${refDate} and ${windowEndISO} (${thisMonthName} and ${nextMonthName}).
+Requested Content / Theme: "${topicStr}"
+City / Mode preference: "${locStr}"${siteDirective}
 
 Return ONLY valid JSON:
 {
   "events": [
     {
-      "title": "Exact official event name",
+      "title": "Exact official event name matching the requested theme",
       "date": "YYYY-MM-DD (must fall between ${refDate} and ${windowEndISO})",
       "startTime": "HH:MM (24h, default evening like 18:00 if evening/flexible)",
       "endTime": "HH:MM (24h, e.g. 20:30)",
-      "venue": "Venue name or Online platform (e.g. Zoom / Bengaluru / Devpost)",
+      "venue": "Venue name or Online platform",
       "organizer": "Organizer or community name",
       "mode": "online" | "in-person" | "hybrid",
       "category": "hackathon" | "coding" | "learning" | "project",
       "applyUrl": "Exact direct https:// registration or official event URL from search results",
-      "description": "1-2 sentence summary of what the event covers and why it's useful"
+      "description": "1-2 sentence summary relevant to ${topicStr}"
     }
   ]
 }
 
 CRITICAL RULES:
-- Every event MUST be a real event found via Google Search with an authentic https:// registration/event URL (never invent example.com or fake URLs).
+- Every event MUST genuinely match "${topicStr}"${signals.targetHostname ? ` and come from ${signals.targetHostname}` : ''}.
+- Every event MUST have an authentic https:// registration/event URL from Google Search results.
 - Cover both ${thisMonthName} and ${nextMonthName} when available (aim for 6-10 real upcoming events).`;
 
     try {
@@ -3439,14 +4327,13 @@ CRITICAL RULES:
           model: 'gemini-helium',
           input: searchPrompt,
           system_instruction:
-            'You are a live web event scout for college students. Use Google Search to find real upcoming evening tech events, hackathons, and workshops with verified registration URLs.',
+            'You are a live web event scout. Use Google Search to browse the exact topic, theme, and website requested by the user and return real upcoming events with verified registration URLs.',
           tools: [{ type: 'google_search' }],
           store: false,
         }),
-        55000
+        45000
       );
 
-      const sources: Array<{ url: string; title?: string }> = [];
       const seenUrls = new Set<string>();
       for (const step of interaction.steps ?? []) {
         if (step.type === 'model_output') {
@@ -3455,7 +4342,7 @@ CRITICAL RULES:
               for (const ann of block.annotations ?? []) {
                 if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
                   seenUrls.add(ann.url);
-                  sources.push({ url: ann.url, title: ann.title });
+                  geminiSources.push({ url: ann.url, title: ann.title });
                 }
               }
             }
@@ -3472,11 +4359,11 @@ CRITICAL RULES:
         !Array.isArray(parsed) &&
         Array.isArray((parsed as Record<string, unknown>).events);
 
-      if (!hasEventsArray && !Array.isArray(parsed)) {
+      if (!hasEventsArray && !Array.isArray(parsed) && rawText) {
         const structuringInteraction = await withTimeout(
           ai.interactions.create({
             model: 'gemini-helium',
-            input: `Extract the discovered upcoming events into strict JSON using ONLY events and URLs present below.\n\nGrounded Text:\n${rawText}\n\nVerified Citation URLs:\n${sources.map((s) => `- ${s.title || 'Link'}: ${s.url}`).join('\n')}`,
+            input: `Extract the discovered upcoming events into strict JSON using ONLY events and URLs present below.\n\nGrounded Text:\n${rawText}\n\nVerified Citation URLs:\n${geminiSources.map((s) => `- ${s.title || 'Link'}: ${s.url}`).join('\n')}`,
             system_instruction: 'Convert the provided web search summary and verified URLs into clean event JSON without inventing any dates or links.',
             response_format: {
               type: 'text',
@@ -3509,7 +4396,7 @@ CRITICAL RULES:
             },
             store: false,
           }),
-          30000
+          25000
         );
         rawText = (structuringInteraction.output_text ?? '').trim();
         parsed = extractJsonObjectOrArray(rawText);
@@ -3521,45 +4408,66 @@ CRITICAL RULES:
         ? ((parsed as Record<string, unknown>).events as unknown[])
         : [];
 
-      const events = finalizeEventList(rawEvents, sources);
-      if (events.length > 0) {
-        return {
-          events,
-          sources,
-          groundingSources: sources.map((s) => ({ title: s.title || s.url, url: s.url })),
-          windowLabel: `${thisMonthName} & ${nextMonthName}`,
-        };
-      }
+      geminiEvents = finalizeEventList(rawEvents, geminiSources);
     } catch (err) {
-      console.warn('Gemini Google Search event discovery falling back to live feeds:', err instanceof Error ? err.message : err);
+      console.warn('Gemini Google Search event discovery falling back to live web crawl:', err instanceof Error ? err.message : err);
     }
   }
 
-  // Fallback / Live Public Feed Discovery (Devpost, GDG Community, Devfolio + AI Curation)
-  const liveFeed = await fetchLivePublicTechEvents(refDate, windowEndISO, topicStr, locStr);
-  if (liveFeed.candidates.length === 0) {
+  const liveFeed = await liveFeedPromise;
+  const mergedSourcesMap = new Map<string, string>();
+  for (const s of [...geminiSources, ...liveFeed.sources]) {
+    if (s.url && !mergedSourcesMap.has(s.url)) {
+      mergedSourcesMap.set(s.url, s.title || s.url);
+    }
+  }
+  const mergedSources = Array.from(mergedSourcesMap.entries()).map(([url, title]) => ({ url, title }));
+  const browsedSites = Array.from(
+    new Set([
+      ...(geminiEvents.length > 0 ? ['Google Web Search'] : []),
+      ...liveFeed.browsedSites,
+    ])
+  );
+
+  if (geminiEvents.length >= 4 && !signals.targetHostname) {
     return {
-      events: [],
-      sources: liveFeed.sources,
-      groundingSources: liveFeed.sources,
+      events: geminiEvents,
+      sources: mergedSources,
+      groundingSources: mergedSources,
+      browsedSites,
       windowLabel: `${thisMonthName} & ${nextMonthName}`,
-      note: 'No upcoming verified events returned from live web directories right now. Try broadening your topic or check your network connection.',
     };
   }
 
-  const groqKey = getGroqApiKey();
-  const topCandidates = liveFeed.candidates.slice(0, 24);
-  if (groqKey) {
-    try {
-      const curationPrompt = `From the REAL live-fetched upcoming developer events below (happening between ${refDate} and ${windowEndISO}), pick up to 10 of the best matches for a student looking for:
-Topic: "${topicStr}"
-City / Mode preference: "${locStr}"
+  // Combine Gemini results (if any) with live web/site crawl results
+  const combinedRaw: unknown[] = [...geminiEvents];
+  const seenKey = new Set(geminiEvents.map((e) => `${e.date}|${e.title.toLowerCase()}`));
 
-Try to include events across BOTH ${thisMonthName} AND ${nextMonthName} when present in the list.
-Prefer evening sessions or weekend/online hackathons & workshops so college daytime classes stay protected.
+  const liveThisMonth = liveFeed.candidates.filter((c) => c.date.slice(0, 7) === thisMonthPrefix).slice(0, 6);
+  const liveNextMonth = liveFeed.candidates.filter((c) => c.date.slice(0, 7) !== thisMonthPrefix).slice(0, 6);
+  const selectedLive = [...liveThisMonth, ...liveNextMonth, ...liveFeed.candidates].slice(0, 12);
+
+  for (const c of selectedLive) {
+    const k = `${c.date}|${c.title.toLowerCase()}`;
+    if (!seenKey.has(k)) {
+      seenKey.add(k);
+      combinedRaw.push(c);
+    }
+  }
+
+  // Optional Groq AI ranking/summary ONLY over verified live-crawled events
+  const groqKey = getGroqApiKey();
+  if (groqKey && geminiEvents.length === 0 && liveFeed.candidates.length > 3) {
+    try {
+      const topCandidates = liveFeed.candidates.slice(0, 20);
+      const curationPrompt = `From the REAL live-fetched upcoming events below (happening between ${refDate} and ${windowEndISO}), pick up to 10 best matches for:
+Content / Theme: "${topicStr}"
+City / Mode: "${locStr}"${signals.targetHostname ? `\nPreferred Website: "${signals.targetHostname}"` : ''}
+
+Try to include events across BOTH ${thisMonthName} AND ${nextMonthName} when available.
 IMPORTANT: Copy each chosen event's exact "applyUrl", "date", and "title" verbatim — NEVER invent URLs or dates!
 
-LIVE WEB EVENTS JSON:
+LIVE EVENTS JSON:
 ${JSON.stringify(
   topCandidates.map((c) => ({
     title: c.title,
@@ -3572,6 +4480,7 @@ ${JSON.stringify(
     category: c.category,
     applyUrl: c.applyUrl,
     description: c.description,
+    sourceName: c.sourceName,
   }))
 )}
 
@@ -3579,7 +4488,7 @@ Return ONLY valid JSON: { "events": [ ...same fields... ] }`;
 
       const rawAiText = await callGroqAPI(
         curationPrompt,
-        'You are an event curator selecting real upcoming tech events from verified live listings. Return strict JSON without inventing any links or dates.'
+        'You curate real upcoming events strictly matching the user theme and website. Return JSON without inventing any links or dates.'
       );
       const parsedCurated = extractJsonObjectOrArray(rawAiText);
       const curatedArr = Array.isArray(parsedCurated)
@@ -3590,7 +4499,6 @@ Return ONLY valid JSON: { "events": [ ...same fields... ] }`;
         ? ((parsedCurated as Record<string, unknown>).events as unknown[])
         : [];
 
-      // Verify every AI-curated URL actually came from liveFeed and preserve full metadata (venue, organizer, description)
       const candidateByUrl = new Map(topCandidates.map((c) => [c.applyUrl, c]));
       const verifiedCurated = curatedArr
         .filter(
@@ -3610,35 +4518,43 @@ Return ONLY valid JSON: { "events": [ ...same fields... ] }`;
             venue: String(item.venue || orig?.venue || 'Online').trim(),
             organizer: String(item.organizer || orig?.organizer || '').trim(),
             description: String(item.description || orig?.description || '').trim(),
+            sourceName: orig?.sourceName,
           };
         });
 
-      const finalized = finalizeEventList(verifiedCurated, liveFeed.sources);
+      const finalized = finalizeEventList(verifiedCurated, mergedSources);
       if (finalized.length > 0) {
         return {
           events: finalized,
-          sources: liveFeed.sources,
-          groundingSources: liveFeed.sources,
+          sources: mergedSources,
+          groundingSources: mergedSources,
+          browsedSites,
           windowLabel: `${thisMonthName} & ${nextMonthName}`,
         };
       }
     } catch (err) {
-      console.warn('Groq curation fallback to direct live feed ranking:', err instanceof Error ? err.message : err);
+      console.warn('Groq curation fallback to deterministic ranking:', err instanceof Error ? err.message : err);
     }
   }
 
-  // Deterministic live-feed slice covering both months cleanly
-  const thisMonthItems = topCandidates.filter((c) => c.date.slice(0, 7) === thisMonthPrefix).slice(0, 6);
-  const nextMonthItems = topCandidates.filter((c) => c.date.slice(0, 7) !== thisMonthPrefix).slice(0, 6);
-  const combinedDirect = [...thisMonthItems, ...nextMonthItems].slice(0, 10);
+  const finalEvents = finalizeEventList(combinedRaw, mergedSources).slice(0, 12);
+  let note: string | undefined;
+  if (finalEvents.length === 0) {
+    note = signals.targetHostname
+      ? `Searched ${signals.targetHostname} for "${topicStr}" between ${refDate} and ${windowEndISO}, but no matching upcoming dated events were exposed in that page's public feed/HTML. Try leaving Website blank to browse across all event sites, or point to an event listing URL (e.g. https://lu.ma/bengaluru or unstop.com).`
+      : `No upcoming verified events matched "${topicStr}" in ${thisMonthName}–${nextMonthName}. Try a shorter keyword (e.g. "cybersecurity", "robotics", "AI", "design") or specify an event site like unstop.com or devpost.com.`;
+  }
 
   return {
-    events: finalizeEventList(combinedDirect, liveFeed.sources),
-    sources: liveFeed.sources,
-    groundingSources: liveFeed.sources,
+    events: finalEvents,
+    sources: mergedSources,
+    groundingSources: mergedSources,
+    browsedSites,
     windowLabel: `${thisMonthName} & ${nextMonthName}`,
+    note,
   };
 }
+
 
 
 

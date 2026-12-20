@@ -40,7 +40,7 @@ export interface FirestoreWorkspaceData {
   semesterArchives: SemesterArchive[];
 }
 
-const QUERY_LIMIT = 500;
+const QUERY_LIMIT = 2000;
 let lastGeneratedId = 0;
 
 export function nextPositiveIntId(): number {
@@ -504,6 +504,57 @@ export async function completeFirestoreOnboarding(
     onboardingCompleted: true,
   });
 
+  const [existingSubjects, existingSlots] = await Promise.all([
+    listSubcollection<Subject>(uid, 'subjects'),
+    listSubcollection<TimetableSlot>(uid, 'timetableSlots'),
+  ]);
+
+  // Build lookup tables to preserve IDs across setup re-imports so attendanceRecords & plannedAbsences stay linked
+  const usedSubjectIds = new Set<number>();
+  const findPreservedSubjectId = (name: string, code: string): number | null => {
+    const cleanCode = code.trim().toLowerCase();
+    const cleanName = name.trim().toLowerCase();
+    if (cleanCode) {
+      const byCode = existingSubjects.find(
+        (s) => !usedSubjectIds.has(Number(s.id)) && (s.code || '').trim().toLowerCase() === cleanCode
+      );
+      if (byCode) {
+        usedSubjectIds.add(Number(byCode.id));
+        return Number(byCode.id);
+      }
+    }
+    const byName = existingSubjects.find(
+      (s) => !usedSubjectIds.has(Number(s.id)) && (s.name || '').trim().toLowerCase() === cleanName
+    );
+    if (byName) {
+      usedSubjectIds.add(Number(byName.id));
+      return Number(byName.id);
+    }
+    return null;
+  };
+
+  const usedSlotIds = new Set<number>();
+  const findPreservedSlotId = (
+    subjectId: number,
+    dayOfWeek: number,
+    startTime: string,
+    endTime: string
+  ): number | null => {
+    const match = existingSlots.find(
+      (sl) =>
+        !usedSlotIds.has(Number(sl.id)) &&
+        Number(sl.subjectId) === subjectId &&
+        Number(sl.dayOfWeek) === dayOfWeek &&
+        sl.startTime === startTime &&
+        sl.endTime === endTime
+    );
+    if (match) {
+      usedSlotIds.add(Number(match.id));
+      return Number(match.id);
+    }
+    return null;
+  };
+
   // Replace existing setup collections cleanly
   await Promise.all([
     deleteAllInSubcollection(uid, 'timetableSlots'),
@@ -517,7 +568,7 @@ export async function completeFirestoreOnboarding(
   for (const s of payload.subjects) {
     const cleanName = clampString(s.name, 120);
     if (!cleanName) continue;
-    const id = nextPositiveIntId();
+    const id = findPreservedSubjectId(cleanName, s.code || '') ?? nextPositiveIntId();
     const conducted = Math.max(0, Math.floor(Number(s.conductedOffset) || 0));
     const attended = Math.min(conducted, Math.max(0, Math.floor(Number(s.attendedOffset) || 0)));
     subjectIdByName.set(cleanName.toLowerCase(), id);
@@ -545,7 +596,10 @@ export async function completeFirestoreOnboarding(
   for (const sl of payload.timetableSlots) {
     const subjectId = subjectIdByName.get(sl.subjectName.trim().toLowerCase());
     if (!subjectId) continue;
-    const id = nextPositiveIntId();
+    const dayOfWeek = Math.min(6, Math.max(0, Math.round(Number(sl.dayOfWeek) || 1)));
+    const startTime = normalizeHHMM(sl.startTime, '09:00');
+    const endTime = normalizeHHMM(sl.endTime, '10:00');
+    const id = findPreservedSlotId(subjectId, dayOfWeek, startTime, endTime) ?? nextPositiveIntId();
     const sessionType =
       sl.sessionType === 'lab' || sl.sessionType === 'tutorial' ? sl.sessionType : 'lecture';
     ops.push((batch) => {
@@ -553,9 +607,9 @@ export async function completeFirestoreOnboarding(
         id,
         userId: uid,
         subjectId,
-        dayOfWeek: Math.min(6, Math.max(0, Math.round(Number(sl.dayOfWeek) || 1))),
-        startTime: normalizeHHMM(sl.startTime, '09:00'),
-        endTime: normalizeHHMM(sl.endTime, '10:00'),
+        dayOfWeek,
+        startTime,
+        endTime,
         room: clampString(sl.room, 60),
         sessionType,
         createdAt: serverTimestamp(),
@@ -687,6 +741,18 @@ export async function updateFirestoreSubject(
   }
 
   try {
+    if (
+      typeof updateFields.conductedOffset === 'number' &&
+      updateFields.attendedOffset === undefined
+    ) {
+      const currentSnap = await getDoc(ref);
+      if (currentSnap.exists()) {
+        const currentAttended = Number(currentSnap.data().attendedOffset) || 0;
+        if (currentAttended > updateFields.conductedOffset) {
+          updateFields.attendedOffset = updateFields.conductedOffset;
+        }
+      }
+    }
     await updateDoc(ref, updateFields);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -697,7 +763,7 @@ export async function deleteFirestoreSubject(uid: string, subjectId: number): Pr
   const path = `users/${uid}/subjects/${subjectId}`;
   try {
     // Delete cascade children owned by this subject
-    const [slotsSnap, recordsSnap] = await Promise.all([
+    const [slotsSnap, recordsSnap, absencesSnap] = await Promise.all([
       getDocs(
         query(
           subColRef(uid, 'timetableSlots'),
@@ -714,11 +780,20 @@ export async function deleteFirestoreSubject(uid: string, subjectId: number): Pr
           limit(QUERY_LIMIT)
         )
       ),
+      getDocs(
+        query(
+          subColRef(uid, 'plannedAbsences'),
+          where('userId', '==', uid),
+          where('subjectId', '==', subjectId),
+          limit(QUERY_LIMIT)
+        )
+      ),
     ]);
     const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
       (batch) => batch.delete(doc(db, 'users', uid, 'subjects', String(subjectId))),
       ...slotsSnap.docs.map((d) => (batch: ReturnType<typeof writeBatch>) => batch.delete(d.ref)),
       ...recordsSnap.docs.map((d) => (batch: ReturnType<typeof writeBatch>) => batch.delete(d.ref)),
+      ...absencesSnap.docs.map((d) => (batch: ReturnType<typeof writeBatch>) => batch.delete(d.ref)),
     ];
     await commitBatchedOps(ops, path);
   } catch (err) {
@@ -1209,12 +1284,20 @@ export async function restoreFirestoreWorkspace(
   displayName: string,
   backup: Record<string, unknown>
 ): Promise<void> {
-  const profileRaw = (backup.profile as Partial<UserProfile>) || {};
+  const rawProfile = (backup.profile as Partial<UserProfile>) || {};
+  const { email: _ignoredEmail, uid: _ignoredUid, id: _ignoredId, ...safeProfilePatch } = rawProfile;
   await updateFirestoreProfile(uid, email, displayName, {
-    ...profileRaw,
+    ...safeProfilePatch,
+    email,
     onboardingCompleted:
-      profileRaw.onboardingCompleted !== undefined ? Boolean(profileRaw.onboardingCompleted) : true,
+      safeProfilePatch.onboardingCompleted !== undefined
+        ? Boolean(safeProfilePatch.onboardingCompleted)
+        : true,
   });
+
+  const incomingArchives = Array.isArray(backup.semesterArchives)
+    ? (backup.semesterArchives as SemesterArchive[])
+    : [];
 
   await Promise.all([
     deleteAllInSubcollection(uid, 'timetableSlots'),
@@ -1223,6 +1306,7 @@ export async function restoreFirestoreWorkspace(
     deleteAllInSubcollection(uid, 'attendanceRecords'),
     deleteAllInSubcollection(uid, 'plannedAbsences'),
     deleteAllInSubcollection(uid, 'productivityEvents'),
+    ...(incomingArchives.length > 0 ? [deleteAllInSubcollection(uid, 'semesterArchives')] : []),
   ]);
 
   const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
@@ -1366,6 +1450,27 @@ export async function restoreFirestoreWorkspace(
         completed: Boolean(p.completed),
         priority: p.priority === 'low' || p.priority === 'high' ? p.priority : 'medium',
         notes: clampString(p.notes, 400),
+        createdAt: serverTimestamp(),
+      });
+    });
+  }
+
+  for (const arch of incomingArchives) {
+    const newId = nextPositiveIntId();
+    const overallPct = Number(arch.overallPercentage);
+    ops.push((batch) => {
+      batch.set(doc(db, 'users', uid, 'semesterArchives', String(newId)), {
+        id: newId,
+        userId: uid,
+        semesterName: clampString(arch.semesterName, 80) || 'Semester Archive',
+        collegeName: clampString(arch.collegeName, 180),
+        startDate: clampString(arch.startDate, 10),
+        endDate: clampString(arch.endDate, 10),
+        overallPercentage: Number.isFinite(overallPct) ? Math.min(100, Math.max(0, overallPct)) : 0,
+        snapshot:
+          arch.snapshot && typeof arch.snapshot === 'object' && !Array.isArray(arch.snapshot)
+            ? arch.snapshot
+            : {},
         createdAt: serverTimestamp(),
       });
     });

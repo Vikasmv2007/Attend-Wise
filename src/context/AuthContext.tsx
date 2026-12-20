@@ -4,6 +4,7 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -29,6 +30,7 @@ interface AuthContextValue {
   signUpWithGoogle: () => Promise<boolean>;
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<boolean>;
+  resetPasswordForEmail: (email: string) => Promise<boolean>;
   resendVerificationEmail: () => Promise<void>;
   refreshUserSession: () => Promise<boolean>;
   clearAuthMessages: () => void;
@@ -57,14 +59,27 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
       : '';
   const message = err instanceof Error ? err.message : '';
 
-  if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+  if (
+    code === 'auth/unauthorized-domain' ||
+    message.includes('auth/unauthorized-domain')
+  ) {
     return `${contextLabel} is not authorized for this preview domain yet in Firebase Auth settings. You can still test the app using "Open demo mode" or sign up/in with Email.`;
+  }
+  if (
+    message.toLowerCase().includes('access_denied') ||
+    message.toLowerCase().includes('verification') ||
+    code === 'auth/oauth-credential-already-in-use'
+  ) {
+    return `Google blocked ${contextLabel} because the OAuth app is currently in "Testing" mode and this Gmail account is not listed under Test Users. Use your owner/tester Google account, add this email under Google Cloud Console → OAuth consent screen → Test users (or click Publish App), or sign in with Email & Password.`;
   }
   if (code === 'auth/operation-not-allowed') {
     return 'Email & Password sign-in needs to be enabled in Firebase Console (Authentication → Sign-in method → Email/Password) by the project owner, or you can use Google Sign-In.';
   }
   if (code === 'auth/email-already-in-use') {
     return 'An account with this email already exists. Switch to Sign In instead.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email using a different sign-in method (such as Email & Password). Sign in with that method instead.';
   }
   if (code === 'auth/invalid-email') {
     return 'Please enter a valid email address.';
@@ -86,7 +101,7 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
     return `Your browser blocked the ${contextLabel} popup. Please allow popups for this site and try again.`;
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return `${contextLabel} was cancelled before completion. Try again when ready.`;
+    return `${contextLabel} was cancelled before completion. Note: if Google showed "Access blocked: has not completed the Google verification process", add this Gmail under Google Cloud Console → OAuth consent screen → Test users (or use Email & Password).`;
   }
   if (code === 'auth/network-request-failed') {
     return `Network error while contacting ${contextLabel}. Check your connection and try again.`;
@@ -143,13 +158,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setCalendarError(null);
     demoTokenRef.current = null;
     setIsDemoUser(false);
+    setCalendarTokenInMemory(null);
     try {
       const result = await signInWithPopup(auth, googleAuthProvider);
       setEmailVerified(Boolean(result.user.emailVerified));
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        setCalendarTokenInMemory(credential.accessToken);
-      }
       return true;
     } catch (err: unknown) {
       setAuthError(classifyFirebaseAuthError(err, 'Google Sign-In'));
@@ -163,14 +175,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setCalendarError(null);
     demoTokenRef.current = null;
     setIsDemoUser(false);
+    setCalendarTokenInMemory(null);
     try {
-      const provider = createCalendarAuthProvider();
-      const result = await signInWithPopup(auth, provider);
+      const result = await signInWithPopup(auth, googleAuthProvider);
       setEmailVerified(Boolean(result.user.emailVerified));
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        setCalendarTokenInMemory(credential.accessToken);
-      }
       return true;
     } catch (err: unknown) {
       setAuthError(classifyFirebaseAuthError(err, 'Google Sign-Up'));
@@ -246,6 +254,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [setCalendarTokenInMemory]
   );
 
+  const resetPasswordForEmail = useCallback(async (email: string): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice(null);
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setAuthError('Enter your email address first to receive a password reset link.');
+      return false;
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setAuthNotice(
+        `If an account is registered for ${cleanEmail}, a secure password reset link has been sent to your inbox.`
+      );
+      return true;
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+          ? err.code
+          : '';
+      if (code === 'auth/user-not-found') {
+        setAuthNotice(
+          `If an account is registered for ${cleanEmail}, a secure password reset link has been sent to your inbox.`
+        );
+        return true;
+      }
+      setAuthError(classifyFirebaseAuthError(err, 'Password reset'));
+      return false;
+    }
+  }, []);
+
   const resendVerificationEmail = useCallback(async () => {
     setAuthError(null);
     setAuthNotice(null);
@@ -269,8 +307,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await current.reload();
       await current.getIdToken(true);
-      setUser(auth.currentUser);
-      const verified = Boolean(auth.currentUser?.emailVerified);
+      const refreshed = auth.currentUser;
+      if (refreshed) {
+        setUser(refreshed);
+      }
+      const verified = Boolean(refreshed?.emailVerified);
       setEmailVerified(verified);
       if (!verified) {
         setAuthNotice('Email is still unverified. Click the link in your inbox (or spam folder) and check again.');
@@ -397,6 +438,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signUpWithGoogle,
         signInWithEmail,
         signUpWithEmail,
+        resetPasswordForEmail,
         resendVerificationEmail,
         refreshUserSession,
         clearAuthMessages,
