@@ -90,6 +90,7 @@ export function AttendanceView({
   const [slotStart, setSlotStart] = useState('09:00');
   const [slotEnd, setSlotEnd] = useState('10:00');
   const [slotRoom, setSlotRoom] = useState('');
+  const [slotType, setSlotType] = useState<'lecture' | 'lab' | 'tutorial'>('lecture');
 
   const effectiveLogSubjId = forecasts.some((f) => f.subject.id === logSubjId)
     ? logSubjId
@@ -276,9 +277,10 @@ export function AttendanceView({
         startTime: slotStart,
         endTime: slotEnd,
         room: slotRoom.trim(),
-        sessionType: 'lecture',
+        sessionType: slotType,
       });
       setSlotRoom('');
+      setSlotType('lecture');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add timetable slot.');
     } finally {
@@ -764,12 +766,38 @@ export function AttendanceView({
                   className="w-full px-2 py-1.5 border border-rule rounded text-xs font-mono bg-surface text-ink"
                 />
               </div>
+              <div>
+                <label className="block text-[11px] text-muted mb-1">
+                  Type
+                </label>
+                <select
+                  value={slotType}
+                  onChange={(e) => setSlotType(e.target.value as 'lecture' | 'lab' | 'tutorial')}
+                  className="w-full px-2 py-1.5 border border-rule rounded text-xs bg-surface text-ink"
+                >
+                  <option value="lecture">Lecture</option>
+                  <option value="lab">Lab</option>
+                  <option value="tutorial">Tutorial</option>
+                </select>
+              </div>
+              <div className="col-span-2 sm:col-span-4">
+                <label className="block text-[11px] text-muted mb-1">
+                  Room (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={slotRoom}
+                  onChange={(e) => setSlotRoom(e.target.value)}
+                  placeholder="e.g. CS Lab 2 / Room 304"
+                  className="w-full px-2 py-1.5 border border-rule rounded text-xs bg-surface text-ink placeholder:text-muted/70"
+                />
+              </div>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-3 py-1.5 text-xs font-medium text-accent-ink bg-accent hover:bg-accent-hover rounded disabled:opacity-50 transition-colors"
+                className="col-span-2 px-3 py-1.5 text-xs font-medium text-accent-ink bg-accent hover:bg-accent-hover rounded disabled:opacity-50 transition-colors"
               >
-                Add
+                Add Slot
               </button>
             </form>
 
@@ -788,7 +816,12 @@ export function AttendanceView({
                       </span>{' '}
                       <span className="text-muted font-mono tabular-nums">
                         · {DAY_NAMES[sl.dayOfWeek]} {sl.startTime}–{sl.endTime}
-                        {sl.sessionType === 'lab' ? ' · Lab' : ''}
+                        {sl.sessionType === 'lab'
+                          ? ' · Lab'
+                          : sl.sessionType === 'tutorial'
+                          ? ' · Tut'
+                          : ''}
+                        {sl.room ? ` · ${sl.room}` : ''}
                       </span>
                     </div>
                     <button

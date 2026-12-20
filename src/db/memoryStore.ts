@@ -647,6 +647,11 @@ export function memRestoreUserBackup(
   const slotIdMap = new Map<number, number>();
 
   for (const rawSubj of backup.subjects || []) {
+    const conductedOffset = Math.max(0, Number(rawSubj.conductedOffset) || 0);
+    const attendedOffset = Math.min(
+      conductedOffset,
+      Math.max(0, Number(rawSubj.attendedOffset) || 0)
+    );
     const inserted = memCreateSubject(userId, {
       name: String(rawSubj.name || 'Subject'),
       code: String(rawSubj.code || ''),
@@ -654,8 +659,8 @@ export function memRestoreUserBackup(
       color: String(rawSubj.color || '#2563EB'),
       credits: typeof rawSubj.credits === 'number' ? rawSubj.credits : 3,
       minAttendance: typeof rawSubj.minAttendance === 'number' ? rawSubj.minAttendance : null,
-      conductedOffset: Math.max(0, Number(rawSubj.conductedOffset) || 0),
-      attendedOffset: Math.max(0, Number(rawSubj.attendedOffset) || 0),
+      conductedOffset,
+      attendedOffset,
     });
     if (typeof rawSubj.id === 'number') {
       subjectIdMap.set(rawSubj.id, inserted.id);
@@ -665,9 +670,16 @@ export function memRestoreUserBackup(
   for (const rawSlot of backup.timetableSlots || []) {
     const mappedSubjId = subjectIdMap.get(Number(rawSlot.subjectId));
     if (!mappedSubjId) continue;
+    const parsedDow =
+      rawSlot.dayOfWeek !== null && rawSlot.dayOfWeek !== undefined && rawSlot.dayOfWeek !== ''
+        ? Number(rawSlot.dayOfWeek)
+        : NaN;
+    const dayOfWeek = Number.isFinite(parsedDow)
+      ? Math.min(6, Math.max(0, Math.floor(parsedDow)))
+      : 1;
     const inserted = memCreateTimetableSlot(userId, {
       subjectId: mappedSubjId,
-      dayOfWeek: Math.min(6, Math.max(0, Number(rawSlot.dayOfWeek) || 1)),
+      dayOfWeek,
       startTime: String(rawSlot.startTime || '09:00'),
       endTime: String(rawSlot.endTime || '10:00'),
       room: String(rawSlot.room || ''),
@@ -679,6 +691,12 @@ export function memRestoreUserBackup(
   }
 
   for (const rawEv of backup.academicEvents || []) {
+    const parsedSub =
+      rawEv.substituteDayOfWeek !== null &&
+      rawEv.substituteDayOfWeek !== undefined &&
+      rawEv.substituteDayOfWeek !== ''
+        ? Number(rawEv.substituteDayOfWeek)
+        : NaN;
     memCreateAcademicEvent(userId, {
       title: String(rawEv.title || 'Academic Event'),
       eventType: String(rawEv.eventType || 'college_event'),
@@ -686,9 +704,7 @@ export function memRestoreUserBackup(
       endDate: String(rawEv.endDate || rawEv.startDate || '2026-01-01'),
       affectsAttendance: Boolean(rawEv.affectsAttendance),
       substituteDayOfWeek:
-        rawEv.substituteDayOfWeek !== null && rawEv.substituteDayOfWeek !== undefined
-          ? Number(rawEv.substituteDayOfWeek)
-          : null,
+        Number.isInteger(parsedSub) && parsedSub >= 0 && parsedSub <= 6 ? parsedSub : null,
       description: String(rawEv.description || ''),
     });
   }

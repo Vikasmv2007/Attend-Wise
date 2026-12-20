@@ -67,6 +67,27 @@ function normalizeHHMM(val: unknown, fallback = '09:00'): string {
   return fallback;
 }
 
+function formatLocalISODate(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeDayOfWeek(val: unknown, fallback: number = 1): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(6, Math.max(0, Math.round(num)));
+}
+
+function normalizeOptionalDayOfWeek(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  if (!Number.isInteger(num) || num < 0 || num > 6) return null;
+  return num;
+}
+
 function normalizeISODate(val: unknown, fallback?: string): string {
   if (typeof val === 'string') {
     const trimmed = val.trim().slice(0, 10);
@@ -77,7 +98,7 @@ function normalizeISODate(val: unknown, fallback?: string): string {
   if (fallback && /^\d{4}-\d{2}-\d{2}$/.test(fallback)) {
     return fallback;
   }
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalISODate();
 }
 
 function normalizeWorkingDays(days: unknown): number[] {
@@ -133,6 +154,12 @@ function buildDefaultProfile(uid: string, email: string, name: string): UserProf
 
 function sanitizeNotificationPrefs(input?: Partial<NotificationPreferences>): NotificationPreferences {
   const merged = { ...DEFAULT_NOTIFICATION_PREFS, ...(input || {}) };
+  const reminderChannel =
+    merged.reminderChannel === 'sms' ||
+    merged.reminderChannel === 'whatsapp' ||
+    merged.reminderChannel === 'both'
+      ? merged.reminderChannel
+      : 'both';
   return {
     upcomingReminders: Boolean(merged.upcomingReminders),
     attendanceConfirmation: Boolean(merged.attendanceConfirmation),
@@ -143,16 +170,29 @@ function sanitizeNotificationPrefs(input?: Partial<NotificationPreferences>): No
     reminderMinutesBefore: Number.isFinite(Number(merged.reminderMinutesBefore))
       ? Math.min(120, Math.max(5, Math.round(Number(merged.reminderMinutesBefore))))
       : 15,
+    phoneNumber: clampString(merged.phoneNumber, 32),
+    phoneRemindersEnabled: Boolean(merged.phoneRemindersEnabled),
+    reminderChannel,
   };
 }
 
 function sanitizeLocationSettings(input?: Partial<LocationSettings>): LocationSettings {
   const merged = { ...DEFAULT_LOCATION_SETTINGS, ...(input || {}) };
+  const rawLat = merged.lat as unknown;
+  const rawLng = merged.lng as unknown;
+  const parsedLat =
+    rawLat !== null && rawLat !== undefined && rawLat !== '' && Number.isFinite(Number(rawLat))
+      ? Math.min(90, Math.max(-90, Number(rawLat)))
+      : null;
+  const parsedLng =
+    rawLng !== null && rawLng !== undefined && rawLng !== '' && Number.isFinite(Number(rawLng))
+      ? Math.min(180, Math.max(-180, Number(rawLng)))
+      : null;
   return {
     enabled: Boolean(merged.enabled),
     collegeName: clampString(merged.collegeName, 160),
-    lat: merged.lat !== null && Number.isFinite(Number(merged.lat)) ? Number(merged.lat) : null,
-    lng: merged.lng !== null && Number.isFinite(Number(merged.lng)) ? Number(merged.lng) : null,
+    lat: parsedLat,
+    lng: parsedLng,
     radiusMeters: Number.isFinite(Number(merged.radiusMeters))
       ? Math.min(5000, Math.max(50, Math.round(Number(merged.radiusMeters))))
       : 250,
@@ -596,7 +636,7 @@ export async function completeFirestoreOnboarding(
   for (const sl of payload.timetableSlots) {
     const subjectId = subjectIdByName.get(sl.subjectName.trim().toLowerCase());
     if (!subjectId) continue;
-    const dayOfWeek = Math.min(6, Math.max(0, Math.round(Number(sl.dayOfWeek) || 1)));
+    const dayOfWeek = normalizeDayOfWeek(sl.dayOfWeek, 1);
     const startTime = normalizeHHMM(sl.startTime, '09:00');
     const endTime = normalizeHHMM(sl.endTime, '10:00');
     const id = findPreservedSlotId(subjectId, dayOfWeek, startTime, endTime) ?? nextPositiveIntId();
@@ -632,14 +672,7 @@ export async function completeFirestoreOnboarding(
         startDate,
         endDate,
         affectsAttendance: Boolean(ev.affectsAttendance),
-        substituteDayOfWeek:
-          ev.substituteDayOfWeek !== null &&
-          ev.substituteDayOfWeek !== undefined &&
-          Number.isInteger(Number(ev.substituteDayOfWeek)) &&
-          Number(ev.substituteDayOfWeek) >= 0 &&
-          Number(ev.substituteDayOfWeek) <= 6
-            ? Number(ev.substituteDayOfWeek)
-            : null,
+        substituteDayOfWeek: normalizeOptionalDayOfWeek(ev.substituteDayOfWeek),
         description: clampString(ev.description, 400),
         createdAt: serverTimestamp(),
       });
@@ -815,7 +848,7 @@ export async function createFirestoreTimetableSlot(
     id,
     userId: uid,
     subjectId: Number(payload.subjectId),
-    dayOfWeek: Math.min(6, Math.max(0, Math.round(Number(payload.dayOfWeek) || 1))),
+    dayOfWeek: normalizeDayOfWeek(payload.dayOfWeek, 1),
     startTime: normalizeHHMM(payload.startTime, '09:00'),
     endTime: normalizeHHMM(payload.endTime, '10:00'),
     room: clampString(payload.room, 60),
@@ -1210,6 +1243,15 @@ export async function updateFirestoreProductivityEvent(
   if (patch.date !== undefined) updateFields.date = normalizeISODate(patch.date);
   if (patch.startTime !== undefined) updateFields.startTime = normalizeHHMM(patch.startTime, '18:00');
   if (patch.endTime !== undefined) updateFields.endTime = normalizeHHMM(patch.endTime, '19:30');
+  if (
+    typeof updateFields.startTime === 'string' &&
+    typeof updateFields.endTime === 'string' &&
+    updateFields.endTime <= updateFields.startTime
+  ) {
+    const [sh, sm] = updateFields.startTime.split(':').map(Number);
+    const total = Math.min(23 * 60 + 59, (sh || 0) * 60 + (sm || 0) + 60);
+    updateFields.endTime = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  }
   if (patch.completed !== undefined) updateFields.completed = Boolean(patch.completed);
   if (patch.priority !== undefined) {
     updateFields.priority =
@@ -1350,7 +1392,7 @@ export async function restoreFirestoreWorkspace(
         id: newId,
         userId: uid,
         subjectId: mappedSubject,
-        dayOfWeek: Math.min(6, Math.max(0, Math.round(Number(sl.dayOfWeek) || 1))),
+        dayOfWeek: normalizeDayOfWeek(sl.dayOfWeek, 1),
         startTime: normalizeHHMM(sl.startTime, '09:00'),
         endTime: normalizeHHMM(sl.endTime, '10:00'),
         room: clampString(sl.room, 60),
@@ -1374,10 +1416,7 @@ export async function restoreFirestoreWorkspace(
         startDate,
         endDate: normalizeISODate(ev.endDate, startDate),
         affectsAttendance: Boolean(ev.affectsAttendance),
-        substituteDayOfWeek:
-          ev.substituteDayOfWeek !== null && ev.substituteDayOfWeek !== undefined
-            ? Math.min(6, Math.max(0, Number(ev.substituteDayOfWeek)))
-            : null,
+        substituteDayOfWeek: normalizeOptionalDayOfWeek(ev.substituteDayOfWeek),
         description: clampString(ev.description, 400),
         createdAt: serverTimestamp(),
       });

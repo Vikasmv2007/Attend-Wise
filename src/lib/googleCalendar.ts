@@ -350,6 +350,16 @@ function formatCompactDateTime(date: string, time: string): string {
   return `${cleanDate}T${cleanTime}`;
 }
 
+function resolveSafeEndHHMM(startTime: string | undefined, endTime: string | undefined, defaultStart: string): string {
+  const safeStart = startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) ? startTime : defaultStart;
+  if (endTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(endTime) && endTime > safeStart) {
+    return endTime;
+  }
+  const [sh, sm] = safeStart.split(':').map(Number);
+  const total = Math.min(23 * 60 + 59, (sh || 0) * 60 + (sm || 0) + 60);
+  return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
+}
+
 export function buildGoogleCalendarTemplateUrl(input: {
   title: string;
   date: string;
@@ -358,11 +368,9 @@ export function buildGoogleCalendarTemplateUrl(input: {
   description?: string;
 }): string {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const startStr = formatCompactDateTime(input.date, input.startTime || '18:00');
-  const endHHMM =
-    input.endTime && input.startTime && input.endTime > input.startTime
-      ? input.endTime
-      : '20:00';
+  const safeStart = input.startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(input.startTime) ? input.startTime : '18:00';
+  const startStr = formatCompactDateTime(input.date, safeStart);
+  const endHHMM = resolveSafeEndHHMM(safeStart, input.endTime, '18:00');
   const endStr = formatCompactDateTime(input.date, endHHMM);
   const params = new URLSearchParams({
     action: 'TEMPLATE',
@@ -404,9 +412,9 @@ export function exportProductivityToIcs(
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   for (const ev of events) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.date)) continue;
-    const dtStart = formatCompactDateTime(ev.date, ev.startTime || '18:00');
-    const endHHMM =
-      ev.endTime && ev.startTime && ev.endTime > ev.startTime ? ev.endTime : '20:00';
+    const safeStart = ev.startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(ev.startTime) ? ev.startTime : '18:00';
+    const dtStart = formatCompactDateTime(ev.date, safeStart);
+    const endHHMM = resolveSafeEndHHMM(safeStart, ev.endTime, '18:00');
     const dtEnd = formatCompactDateTime(ev.date, endHHMM);
     const summary = ev.completed ? `[Done] ${ev.title}` : ev.title;
     lines.push('BEGIN:VEVENT');
@@ -464,9 +472,9 @@ export function exportScheduleWithClassesToIcs(
 
   for (const cls of classes) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cls.date)) continue;
-    const dtStart = formatCompactDateTime(cls.date, cls.startTime || '09:00');
-    const endHHMM =
-      cls.endTime && cls.startTime && cls.endTime > cls.startTime ? cls.endTime : '10:00';
+    const safeStart = cls.startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(cls.startTime) ? cls.startTime : '09:00';
+    const dtStart = formatCompactDateTime(cls.date, safeStart);
+    const endHHMM = resolveSafeEndHHMM(safeStart, cls.endTime, '09:00');
     const dtEnd = formatCompactDateTime(cls.date, endHHMM);
     const title = `[Class] ${cls.subjectName}${cls.subjectCode ? ` (${cls.subjectCode})` : ''}`;
     const desc = [
@@ -494,9 +502,9 @@ export function exportScheduleWithClassesToIcs(
 
   for (const ev of tasks) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.date)) continue;
-    const dtStart = formatCompactDateTime(ev.date, ev.startTime || '18:00');
-    const endHHMM =
-      ev.endTime && ev.startTime && ev.endTime > ev.startTime ? ev.endTime : '20:00';
+    const safeStart = ev.startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(ev.startTime) ? ev.startTime : '18:00';
+    const dtStart = formatCompactDateTime(ev.date, safeStart);
+    const endHHMM = resolveSafeEndHHMM(safeStart, ev.endTime, '18:00');
     const dtEnd = formatCompactDateTime(ev.date, endHHMM);
     const summary = ev.completed ? `[Done] ${ev.title}` : ev.title;
     lines.push('BEGIN:VEVENT');

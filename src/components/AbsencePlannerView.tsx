@@ -896,9 +896,23 @@ export function AbsencePlannerView({
               <span className="font-semibold text-ink">{daySimulation.holidayTitle || 'Holiday'}</span> — No regular classes are scheduled on {targetDate}, so no attendance impact occurs.
             </div>
           ) : daySimulation.scheduledClasses.length === 0 ? (
-            <div className="p-5 rounded-md bg-subtle/70 border border-rule text-xs text-muted">
-              No classes are scheduled on {targetDate}. You are free on this date with zero attendance impact.
-            </div>
+            daySimulation.isWorkingDay ? (
+              <div className="p-5 rounded-md bg-warn-soft border border-warn/35 text-xs text-warn flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold">
+                    No college classes configured for {targetDate} (working weekday).
+                  </div>
+                  <p className="mt-0.5 opacity-90">
+                    Do not assume this day is free — if your college holds classes on this weekday, add them in Attendance &amp; Timetable first so skipping does not risk 0% attendance.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 rounded-md bg-subtle/70 border border-rule text-xs text-muted">
+                No classes are scheduled on {targetDate} (non-working day). You are free on this date with zero attendance impact.
+              </div>
+            )
           ) : (
             <div className="space-y-4">
               <div

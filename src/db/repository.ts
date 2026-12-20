@@ -790,6 +790,11 @@ export async function restoreUserBackup(
       const slotIdMap = new Map<number, number>();
 
       for (const rawSubj of backup.subjects || []) {
+        const conductedOffset = Math.max(0, Number(rawSubj.conductedOffset) || 0);
+        const attendedOffset = Math.min(
+          conductedOffset,
+          Math.max(0, Number(rawSubj.attendedOffset) || 0)
+        );
         const [inserted] = await tx
           .insert(subjects)
           .values({
@@ -804,8 +809,8 @@ export async function restoreUserBackup(
                 : 3,
             minAttendance:
               typeof rawSubj.minAttendance === 'number' ? rawSubj.minAttendance : null,
-            conductedOffset: Math.max(0, Number(rawSubj.conductedOffset) || 0),
-            attendedOffset: Math.max(0, Number(rawSubj.attendedOffset) || 0),
+            conductedOffset,
+            attendedOffset,
           })
           .returning();
         if (typeof rawSubj.id === 'number') {
@@ -816,12 +821,21 @@ export async function restoreUserBackup(
       for (const rawSlot of backup.timetableSlots || []) {
         const mappedSubjId = subjectIdMap.get(Number(rawSlot.subjectId));
         if (!mappedSubjId) continue;
+        const parsedDow =
+          rawSlot.dayOfWeek !== null &&
+          rawSlot.dayOfWeek !== undefined &&
+          rawSlot.dayOfWeek !== ''
+            ? Number(rawSlot.dayOfWeek)
+            : NaN;
+        const dayOfWeek = Number.isFinite(parsedDow)
+          ? Math.min(6, Math.max(0, Math.floor(parsedDow)))
+          : 1;
         const [inserted] = await tx
           .insert(timetableSlots)
           .values({
             userId,
             subjectId: mappedSubjId,
-            dayOfWeek: Math.min(6, Math.max(0, Number(rawSlot.dayOfWeek) || 1)),
+            dayOfWeek,
             startTime: String(rawSlot.startTime || '09:00'),
             endTime: String(rawSlot.endTime || '10:00'),
             room: String(rawSlot.room || ''),
@@ -834,6 +848,12 @@ export async function restoreUserBackup(
       }
 
       for (const rawEv of backup.academicEvents || []) {
+        const parsedSub =
+          rawEv.substituteDayOfWeek !== null &&
+          rawEv.substituteDayOfWeek !== undefined &&
+          rawEv.substituteDayOfWeek !== ''
+            ? Number(rawEv.substituteDayOfWeek)
+            : NaN;
         await tx.insert(academicEvents).values({
           userId,
           title: String(rawEv.title || 'Academic Event'),
@@ -842,9 +862,7 @@ export async function restoreUserBackup(
           endDate: String(rawEv.endDate || rawEv.startDate || '2026-01-01'),
           affectsAttendance: Boolean(rawEv.affectsAttendance),
           substituteDayOfWeek:
-            rawEv.substituteDayOfWeek !== null && rawEv.substituteDayOfWeek !== undefined
-              ? Number(rawEv.substituteDayOfWeek)
-              : null,
+            Number.isInteger(parsedSub) && parsedSub >= 0 && parsedSub <= 6 ? parsedSub : null,
           description: String(rawEv.description || ''),
         });
       }

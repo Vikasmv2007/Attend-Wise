@@ -116,6 +116,12 @@ function sanitizeNotificationPrefs(raw: unknown) {
   const reminderMinutesBefore = Number.isFinite(rawReminder)
     ? Math.min(120, Math.max(1, Math.round(rawReminder)))
     : DEFAULT_NOTIFICATION_PREFS.reminderMinutesBefore;
+  const reminderChannel =
+    raw.reminderChannel === 'sms' ||
+    raw.reminderChannel === 'whatsapp' ||
+    raw.reminderChannel === 'both'
+      ? raw.reminderChannel
+      : DEFAULT_NOTIFICATION_PREFS.reminderChannel ?? 'both';
   return {
     upcomingReminders:
       typeof raw.upcomingReminders === 'boolean'
@@ -142,6 +148,15 @@ function sanitizeNotificationPrefs(raw: unknown) {
         ? raw.examReminders
         : DEFAULT_NOTIFICATION_PREFS.examReminders,
     reminderMinutesBefore,
+    phoneNumber:
+      typeof raw.phoneNumber === 'string'
+        ? raw.phoneNumber.trim().slice(0, 32)
+        : DEFAULT_NOTIFICATION_PREFS.phoneNumber ?? '',
+    phoneRemindersEnabled:
+      typeof raw.phoneRemindersEnabled === 'boolean'
+        ? raw.phoneRemindersEnabled
+        : Boolean(DEFAULT_NOTIFICATION_PREFS.phoneRemindersEnabled),
+    reminderChannel,
   };
 }
 
@@ -937,37 +952,52 @@ apiRouter.post('/restore', async (req: AuthRequest, res: Response) => {
       subjects: b.subjects
         .slice(0, 100)
         .filter((s): s is Record<string, unknown> => isPlainObject(s))
-        .map((s) => ({
-          id: typeof s.id === 'number' ? s.id : undefined,
-          name: String(s.name || 'Subject').trim().slice(0, 120),
-          code: String(s.code || '').trim().slice(0, 32),
-          instructor: String(s.instructor || '').trim().slice(0, 120),
-          color: sanitizeColor(s.color),
-          credits:
-            typeof s.credits === 'number' && Number.isFinite(s.credits)
-              ? Math.min(10, Math.max(1, Math.round(s.credits)))
-              : 3,
-          minAttendance:
-            typeof s.minAttendance === 'number' && Number.isFinite(s.minAttendance)
-              ? Math.min(100, Math.max(0, s.minAttendance))
-              : null,
-          conductedOffset: Math.max(0, Math.floor(Number(s.conductedOffset) || 0)),
-          attendedOffset: Math.max(0, Math.floor(Number(s.attendedOffset) || 0)),
-        })),
+        .map((s) => {
+          const conductedOffset = Math.max(0, Math.floor(Number(s.conductedOffset) || 0));
+          const attendedOffset = Math.min(
+            conductedOffset,
+            Math.max(0, Math.floor(Number(s.attendedOffset) || 0))
+          );
+          return {
+            id: typeof s.id === 'number' ? s.id : undefined,
+            name: String(s.name || 'Subject').trim().slice(0, 120),
+            code: String(s.code || '').trim().slice(0, 32),
+            instructor: String(s.instructor || '').trim().slice(0, 120),
+            color: sanitizeColor(s.color),
+            credits:
+              typeof s.credits === 'number' && Number.isFinite(s.credits)
+                ? Math.min(10, Math.max(1, Math.round(s.credits)))
+                : 3,
+            minAttendance:
+              typeof s.minAttendance === 'number' && Number.isFinite(s.minAttendance)
+                ? Math.min(100, Math.max(0, s.minAttendance))
+                : null,
+            conductedOffset,
+            attendedOffset,
+          };
+        }),
       timetableSlots: (Array.isArray(b.timetableSlots) ? b.timetableSlots : [])
         .slice(0, 300)
         .filter((sl): sl is Record<string, unknown> => isPlainObject(sl))
-        .map((sl) => ({
-          id: typeof sl.id === 'number' ? sl.id : undefined,
-          subjectId: Number(sl.subjectId),
-          dayOfWeek: Math.min(6, Math.max(0, Math.floor(Number(sl.dayOfWeek) || 1))),
-          startTime: isTimeStr(sl.startTime) ? sl.startTime : '09:00',
-          endTime: isTimeStr(sl.endTime) ? sl.endTime : '10:00',
-          room: String(sl.room || '').slice(0, 60),
-          sessionType: ['lecture', 'lab', 'tutorial'].includes(String(sl.sessionType))
-            ? String(sl.sessionType)
-            : 'lecture',
-        })),
+        .map((sl) => {
+          const rawDow = sl.dayOfWeek;
+          const parsedDow =
+            rawDow !== null && rawDow !== undefined && rawDow !== '' ? Number(rawDow) : NaN;
+          const dayOfWeek = Number.isFinite(parsedDow)
+            ? Math.min(6, Math.max(0, Math.floor(parsedDow)))
+            : 1;
+          return {
+            id: typeof sl.id === 'number' ? sl.id : undefined,
+            subjectId: Number(sl.subjectId),
+            dayOfWeek,
+            startTime: isTimeStr(sl.startTime) ? sl.startTime : '09:00',
+            endTime: isTimeStr(sl.endTime) ? sl.endTime : '10:00',
+            room: String(sl.room || '').slice(0, 60),
+            sessionType: ['lecture', 'lab', 'tutorial'].includes(String(sl.sessionType))
+              ? String(sl.sessionType)
+              : 'lecture',
+          };
+        }),
       academicEvents: (Array.isArray(b.academicEvents) ? b.academicEvents : [])
         .slice(0, 500)
         .filter((ev): ev is Record<string, unknown> => isPlainObject(ev) && isISODate(ev.startDate))
@@ -983,6 +1013,7 @@ apiRouter.post('/restore', async (req: AuthRequest, res: Response) => {
           substituteDayOfWeek:
             ev.substituteDayOfWeek !== null &&
             ev.substituteDayOfWeek !== undefined &&
+            ev.substituteDayOfWeek !== '' &&
             Number.isInteger(Number(ev.substituteDayOfWeek))
               ? Math.min(6, Math.max(0, Number(ev.substituteDayOfWeek)))
               : null,
@@ -1354,13 +1385,13 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
         }
       } else if (act.type === 'create_planned_absence' && act.date) {
         const dayInfo = dayLookup.get(act.date);
-        // Strictly enforce all 3 rules before allowing a leave!
-        if (dayInfo && dayInfo.scheduledClassCount > 0 && !dayInfo.eligibleForProductivityLeave) {
+        // Strictly enforce all rules before allowing a leave (including missing-timetable working days)!
+        if (dayInfo && !dayInfo.eligibleForProductivityLeave) {
           blockedActions.push({
             type: 'create_planned_absence',
             reason:
               dayInfo.blockReasonText ||
-              `Leave on ${act.date} blocked to protect your 1-credit, lab, and ≥75% attendance rules.`,
+              `Leave on ${act.date} blocked to protect your timetable, 1-credit, lab, and ≥75% attendance rules.`,
           });
           continue;
         }

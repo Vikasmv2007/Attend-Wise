@@ -722,7 +722,8 @@ export function CalendarView({
                   <button
                     type="button"
                     onClick={() => openModal('extra_class')}
-                    className="px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md"
+                    disabled={subjects.length === 0}
+                    className="px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md disabled:opacity-40"
                   >
                     + Extra Class
                   </button>

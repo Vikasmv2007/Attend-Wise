@@ -125,18 +125,25 @@ function collectMessageBodyText(part?: GmailMessagePart): { plain: string; html:
   return { plain, html };
 }
 
+function formatLocalDateString(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function formatEmailIsoDate(dateHeader: string, internalDateMs?: string): string {
   if (dateHeader) {
     const parsed = new Date(dateHeader);
     if (!Number.isNaN(parsed.getTime())) {
-      return parsed.toISOString().slice(0, 10);
+      return formatLocalDateString(parsed);
     }
   }
   const ms = Number(internalDateMs);
   if (Number.isFinite(ms) && ms > 0) {
-    return new Date(ms).toISOString().slice(0, 10);
+    return formatLocalDateString(new Date(ms));
   }
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalDateString(new Date());
 }
 
 export async function fetchRecentScheduleEmails(
