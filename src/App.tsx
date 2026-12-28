@@ -615,7 +615,7 @@ function AttendWiseShell() {
     pendingCalendarRequest,
     googleAccessToken,
     connectGoogleCalendar,
-    workspace?.productivityEvents,
+    fetchWorkspace,
     saveProductivityUpdate,
     syncWithGoogleCalendar,
     clearGoogleCalendarToken,
@@ -2501,6 +2501,7 @@ function AttendWiseShell() {
               syncingCalendar={syncingCalendar}
               lastCalendarSyncAt={lastCalendarSyncAt}
               calendarError={calendarError}
+              onClearCalendarError={clearCalendarError}
               calendarSyncMessage={calendarSyncMessage}
               emailScanBusy={emailScanBusy}
               lastEmailScanAt={lastEmailScanAt}

@@ -1,126 +1,135 @@
-# AttendWise 🎓✨
+# AttendWise
 
-> **Intelligent College Attendance Tracker & Timetable Manager** powered by React, TypeScript, Tailwind CSS, and Gemini AI.
+**Attendance Ledger & Term Planner for College Students**
 
-![AttendWise Banner](https://img.shields.io/badge/status-active-success.svg)
-![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=flat&logo=typescript&logoColor=white)
-![React](https://img.shields.io/badge/React-20232A?style=flat&logo=react&logoColor=61DAFB)
-![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=flat&logo=tailwind-css&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
+AttendWise is a modern, full-stack attendance tracking and semester planning platform designed to help students stay above minimum attendance thresholds, simulate absences before skipping classes, protect 1-credit courses and labs, and sync schedules with Google Calendar and Gmail.
 
 ---
 
-## 🚀 Overview
+## Features
 
-**AttendWise** is a modern, feature-rich web application designed for college and university students to effortlessly manage class schedules, track daily attendance against institutional thresholds (e.g., 75% or 80%), plan safe absences ("bunks"), and automatically extract timetables and academic calendars from PDF, Excel, CSV, or image uploads using **Gemini AI**.
-
----
-
-## ✨ Key Features
-
-- **🤖 AI Document & OCR Import**: Upload your college timetable (PDF, image, Excel, CSV) or academic calendar and let Gemini AI instantly extract courses, lectures, labs, instructors, room numbers, holidays, and exam dates.
-- **🛡️ Smart Attendance Projection**: Real-time calculation of your current attendance percentage against subject-specific minimum thresholds.
-- **🏖️ Safe Skips & Bunk Planner**: Simulate future absences to see exactly how many classes you can safely skip without falling below your target percentage, or calculate the exact number of recovery classes needed if you're falling behind.
-- **📅 Academic Calendar & Holiday Sync**: Automatically excludes college holidays, semester breaks, and public holidays from future attendance projections.
-- **🔄 Special Working Days**: Handles substitute timetables (e.g., "Saturday following Monday timetable") seamlessly.
-- **🔒 Secure & Persistent**: Supports both local session caching and persistent backend synchronization.
+- **Dashboard & Live Overview** — Track overall attendance percentage, safe skips remaining, recovery classes needed, and today's class timeline with one-click marking (`Attended`, `Missed`, `Cancelled`).
+- **Attendance Ledger** — Manage courses, credit weights, custom minimum attendance rules (e.g., 75% / 80%), quick session logging, and inline filtering (Below 75%, 1-Credit, Labs).
+- **AI Timetable Importer** — Upload a timetable image (`PNG`, `JPG`, `WebP`), `PDF`, `Excel`, or `CSV` (or paste raw text) to automatically extract subjects, faculty, codes, rooms, and weekly slots using Groq / Gemini AI.
+- **Academic Calendar & Special Working Days** — Support for holidays, exam blocks, cancelled classes, and substitute-day timetables (e.g., Saturday following Monday's schedule).
+- **Absence Planner & Multi-Week Simulator** — Simulate the exact cumulative impact of skipping a day or multi-week stretch before committing.
+- **Productivity & Free-Day Planner** — Automatically identify safe free days while protecting 1-credit courses, labs, and minimum attendance thresholds.
+- **Gmail & Google Calendar Sync** — Connect Google Calendar and Gmail to detect event invites, deadlines, and cancellations without risking attendance.
+- **Modern 3D Glassmorphic UI** — Dark-first obsidian theme with subtle blue, violet, and emerald ambient glows, frosted-glass cards, tactile 3D buttons, light mode toggle, and `prefers-reduced-motion` support.
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
-- **Frontend**: React 19, TypeScript, Tailwind CSS, Lucide React icons, Motion animations.
-- **Backend**: Node.js, Express, Vite middleware.
-- **AI Integration**: Google Gen AI SDK (`@google/genai`) with fallback deterministic heuristics.
-- **Document Parsers**: `exceljs`, `pdf-parse`.
-- **Testing**: Node.js native test runner (`tsx --test`).
+| Layer | Technology |
+| --- | --- |
+| **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Motion |
+| **Backend** | Express 4, TypeScript (`tsx`), Firebase Admin SDK |
+| **Auth & Storage** | Firebase Authentication (Google Sign-In), Cloud Firestore (with in-memory fallback) |
+| **AI Extraction** | Groq API / Google Gemini API (`@google/genai`), Tesseract.js OCR, `pdf-parse`, `exceljs` |
+| **Testing** | Node.js Test Runner via `tsx --test` |
 
 ---
 
-## 📦 Getting Started
+## Getting Started
 
 ### Prerequisites
 
-- Node.js (v18 or higher recommended)
-- npm or pnpm
+- **Node.js** 20+ (or Bun)
+- A **Firebase** project (free **Spark** plan works) with:
+  - **Authentication** → Google Sign-In enabled
+  - **Cloud Firestore** database created
+- A **Groq API Key** or **Gemini API Key** (for AI timetable extraction)
 
 ### Installation
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/your-username/attendwise.git
-   cd attendwise
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-
-3. **Configure Environment Variables**:
-   Create a `.env` file in the root directory:
-   ```env
-   GEMINI_API_KEY=your_gemini_api_key_here
-   ```
-
-4. **Run Development Server**:
-   ```bash
-   npm run dev
-   ```
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
-
----
-
-## 🧪 Testing & Quality Assurance
-
-Run the comprehensive unit test suite:
 ```bash
-npm test
+# 1. Clone the repository
+git clone https://github.com/Vikasmv2007/Attend-Wise.git
+cd Attend-Wise
+
+# 2. Install dependencies
+npm install
+
+# 3. Configure environment variables
+cp .env.example .env
 ```
 
-Type checking and linting:
+Edit `.env` and add at least one AI API key:
+
+```env
+GROQ_API_KEY=your_groq_api_key_here
+# or
+GEMINI_API_KEY=your_gemini_api_key_here
+```
+
+### Firebase Configuration
+
+Update `firebase-applet-config.json` with your Firebase web app config:
+
+```json
+{
+  "projectId": "your-project-id",
+  "appId": "your-app-id",
+  "apiKey": "your-api-key",
+  "authDomain": "your-project-id.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "your-project-id.firebasestorage.app",
+  "messagingSenderId": "your-sender-id",
+  "measurementId": "",
+  "oAuthClientId": "",
+  "recaptchaSiteKey": ""
+}
+```
+
+> **Note:** To enable Gmail & Google Calendar sync, turn on **Gmail API** and **Google Calendar API** in Google Cloud Console for your Firebase project.
+
+### Running Locally
+
 ```bash
-npm run lint
+npm run dev
 ```
 
-Build for production:
-```bash
-npm run build
-```
+Open **http://localhost:3000** in your browser.
 
 ---
 
-## 📂 Project Structure
+## Available Scripts
 
-```text
-├── server.ts              # Express server entry point
-├── src/
-│   ├── App.tsx            # Main application container
-│   ├── main.tsx           # React entry point
-│   ├── components/        # UI components (AttendanceView, TimetableImporter, Settings, etc.)
-│   ├── lib/
-│   │   ├── gemini.ts      # Gemini AI document OCR & fallback extraction engine
-│   │   ├── attendanceEngine.ts # Core attendance calculation & projection logic
-│   │   └── __tests__/     # Unit test suite
-│   └── routes/            # Backend API routes
-├── package.json
-└── README.md
-```
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the Express + Vite development server on port `3000` |
+| `npm run build` | Build the production frontend bundle into `dist/` |
+| `npm run start` | Run the server via `tsx server.ts` |
+| `npm run lint` | Run TypeScript type-checking (`tsc --noEmit`) |
+| `npm run test` | Run attendance engine unit tests |
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome!
 
-1. Fork the Project
-2. Create your Feature Branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your Changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the Branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feat/your-feature`)
+3. Make your changes and verify:
+   ```bash
+   npm run lint
+   npm run test
+   npm run build
+   ```
+4. Commit your changes (`git commit -m "feat: describe your change"`)
+5. Push to your branch and open a Pull Request
 
 ---
 
-## 📄 License
+## Security Note
 
-Distributed under the MIT License. See `LICENSE` for more information.
+- Never commit `.env` files, API keys, or service-account credentials.
+- Use `.env.example` as a template with empty values only.
+
+---
+
+## License
+
+This project is open source. See the repository for license details.

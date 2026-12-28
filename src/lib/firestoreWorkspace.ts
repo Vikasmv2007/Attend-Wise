@@ -662,7 +662,8 @@ export async function completeFirestoreOnboarding(
     if (!title || !ev.startDate) continue;
     const id = nextPositiveIntId();
     const startDate = normalizeISODate(ev.startDate);
-    const endDate = normalizeISODate(ev.endDate, startDate);
+    const rawEndDate = normalizeISODate(ev.endDate, startDate);
+    const endDate = rawEndDate >= startDate ? rawEndDate : startDate;
     ops.push((batch) => {
       batch.set(doc(db, 'users', uid, 'academicEvents', String(id)), {
         id,
@@ -785,6 +786,17 @@ export async function updateFirestoreSubject(
           updateFields.attendedOffset = updateFields.conductedOffset;
         }
       }
+    } else if (
+      typeof updateFields.attendedOffset === 'number' &&
+      updateFields.conductedOffset === undefined
+    ) {
+      const currentSnap = await getDoc(ref);
+      if (currentSnap.exists()) {
+        const currentConducted = Number(currentSnap.data().conductedOffset) || 0;
+        if (updateFields.attendedOffset > currentConducted) {
+          updateFields.attendedOffset = currentConducted;
+        }
+      }
     }
     await updateDoc(ref, updateFields);
   } catch (err) {
@@ -887,7 +899,8 @@ export async function createFirestoreAcademicEvent(
   const id = nextPositiveIntId();
   const path = `users/${uid}/academicEvents/${id}`;
   const startDate = normalizeISODate(payload.startDate);
-  const endDate = normalizeISODate(payload.endDate, startDate);
+  const rawEndDate = normalizeISODate(payload.endDate, startDate);
+  const endDate = rawEndDate >= startDate ? rawEndDate : startDate;
   const record = {
     id,
     userId: uid,
@@ -932,7 +945,8 @@ export async function batchCreateFirestoreAcademicEvents(
     if (!title || !payload.startDate) continue;
     const id = nextPositiveIntId();
     const startDate = normalizeISODate(payload.startDate);
-    const endDate = normalizeISODate(payload.endDate, startDate);
+    const rawEndDate = normalizeISODate(payload.endDate, startDate);
+    const endDate = rawEndDate >= startDate ? rawEndDate : startDate;
     ops.push((batch) => {
       batch.set(doc(db, 'users', uid, 'academicEvents', String(id)), {
         id,
@@ -1407,6 +1421,8 @@ export async function restoreFirestoreWorkspace(
   for (const ev of events) {
     const newId = nextPositiveIntId();
     const startDate = normalizeISODate(ev.startDate);
+    const rawEndDate = normalizeISODate(ev.endDate, startDate);
+    const endDate = rawEndDate >= startDate ? rawEndDate : startDate;
     ops.push((batch) => {
       batch.set(doc(db, 'users', uid, 'academicEvents', String(newId)), {
         id: newId,
@@ -1414,7 +1430,7 @@ export async function restoreFirestoreWorkspace(
         title: clampString(ev.title, 140) || 'Academic Event',
         eventType: clampString(ev.eventType, 40) || 'college_holiday',
         startDate,
-        endDate: normalizeISODate(ev.endDate, startDate),
+        endDate,
         affectsAttendance: Boolean(ev.affectsAttendance),
         substituteDayOfWeek: normalizeOptionalDayOfWeek(ev.substituteDayOfWeek),
         description: clampString(ev.description, 400),
@@ -1457,14 +1473,26 @@ export async function restoreFirestoreWorkspace(
     ? (backup.plannedAbsences as PlannedAbsence[])
     : [];
   for (const a of absences) {
+    let mappedSubject: number | null = null;
+    if (a.subjectId !== null && a.subjectId !== undefined) {
+      const found = oldToNewSubjectId.get(Number(a.subjectId));
+      if (found === undefined) continue;
+      mappedSubject = found;
+    }
+    let mappedSlot: number | null = null;
+    if (a.slotId !== null && a.slotId !== undefined) {
+      const found = oldToNewSlotId.get(Number(a.slotId));
+      if (found === undefined) continue;
+      mappedSlot = found;
+    }
     const newId = nextPositiveIntId();
     ops.push((batch) => {
       batch.set(doc(db, 'users', uid, 'plannedAbsences', String(newId)), {
         id: newId,
         userId: uid,
         date: normalizeISODate(a.date),
-        subjectId: a.subjectId ? oldToNewSubjectId.get(Number(a.subjectId)) ?? null : null,
-        slotId: a.slotId ? oldToNewSlotId.get(Number(a.slotId)) ?? null : null,
+        subjectId: mappedSubject,
+        slotId: mappedSlot,
         reason: clampString(a.reason, 240),
         status: a.status === 'cancelled' ? 'cancelled' : 'active',
         createdAt: serverTimestamp(),

@@ -159,10 +159,16 @@ export function MultiWeekSimulator({
   const getY = (val: number) => padT + innerH - ((val - minVal) / range) * innerH;
 
   const basePath = simulation.weeks
-    .map((w, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(w.baselinePct ?? 0).toFixed(1)}`)
+    .map(
+      (w, i) =>
+        `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(w.baselinePct ?? defaultThreshold).toFixed(1)}`
+    )
     .join(' ');
   const simPath = simulation.weeks
-    .map((w, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(w.simulatedPct ?? 0).toFixed(1)}`)
+    .map(
+      (w, i) =>
+        `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(w.simulatedPct ?? defaultThreshold).toFixed(1)}`
+    )
     .join(' ');
   const areaPath =
     simulation.weeks.length > 0
@@ -428,7 +434,7 @@ export function MultiWeekSimulator({
             {/* Week nodes & labels */}
             {simulation.weeks.map((w, idx) => {
               const x = getX(idx);
-              const y = getY(w.simulatedPct ?? 0);
+              const y = getY(w.simulatedPct ?? defaultThreshold);
               return (
                 <g key={w.weekIndex}>
                   <circle

@@ -1384,13 +1384,21 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
           }
         }
       } else if (act.type === 'create_planned_absence' && act.date) {
-        const dayInfo = dayLookup.get(act.date);
-        // Strictly enforce all rules before allowing a leave (including missing-timetable working days)!
-        if (dayInfo && !dayInfo.eligibleForProductivityLeave) {
+        const dayInfo =
+          dayLookup.get(act.date) ||
+          (act.date >= referenceDate
+            ? findProductivityDays(
+                { ...engineInput, referenceDate: act.date },
+                workspace.productivityEvents,
+                0
+              )[0]
+            : undefined);
+        // Strictly enforce all rules before allowing a leave (including dates outside 45-day window and missing-timetable working days)!
+        if (!dayInfo || !dayInfo.eligibleForProductivityLeave) {
           blockedActions.push({
             type: 'create_planned_absence',
             reason:
-              dayInfo.blockReasonText ||
+              dayInfo?.blockReasonText ||
               `Leave on ${act.date} blocked to protect your timetable, 1-credit, lab, and ≥75% attendance rules.`,
           });
           continue;

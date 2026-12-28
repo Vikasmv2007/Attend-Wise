@@ -63,7 +63,11 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
     code === 'auth/unauthorized-domain' ||
     message.includes('auth/unauthorized-domain')
   ) {
-    return `${contextLabel} is not authorized for this preview domain yet in Firebase Auth settings. You can still test the app using "Open demo mode" or sign up/in with Email.`;
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? ` (${window.location.hostname})`
+        : '';
+    return `${contextLabel} is not authorized for this domain${host} in Firebase Auth settings. Add this domain under Firebase Console → Authentication → Settings → Authorized domains, or use "Open demo mode" / Email sign-in.`;
   }
   if (
     message.toLowerCase().includes('access_denied') ||
@@ -102,9 +106,9 @@ function classifyFirebaseAuthError(err: unknown, contextLabel = 'Sign-In'): stri
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     if (contextLabel === 'Google Calendar & Gmail connection') {
-      return 'Google Calendar & Gmail authorization did not finish. If Google showed "Access blocked: Error 403", pick your AI Studio owner Gmail account when retrying — or use Paste / Upload Email and .ics / Open in GCal links below (works on any Gmail).';
+      return 'Google Calendar & Gmail authorization popup was closed before completing. If Google showed "Error 403: access_denied", make sure your Gmail is added as a Test user on the OAuth consent screen (or use the owner Gmail) — otherwise use Paste / Upload Email and Download .ics below.';
     }
-    return `${contextLabel} was cancelled before completion. If Google blocked that Gmail with Error 403, try your AI Studio owner Gmail account or sign in with Email & Password.`;
+    return `${contextLabel} was cancelled before completion. Please try again, or sign in with Email & Password.`;
   }
   if (code === 'auth/network-request-failed') {
     return `Network error while contacting ${contextLabel}. Check your connection and try again.`;

@@ -4765,7 +4765,10 @@ export async function analyzeEmailsAndFixSchedule(params: {
     let finalEnd = normalizeTimeString(endTime || '20:00');
     if (finalEnd <= finalStart) {
       const [sh, sm] = finalStart.split(':').map(Number);
-      finalEnd = `${String(Math.min(23, (sh || 18) + 2)).padStart(2, '0')}:${String(sm || 0).padStart(2, '0')}`;
+      const safeHour = Number.isFinite(sh) ? sh : 18;
+      const safeMin = Number.isFinite(sm) ? sm : 0;
+      const endTotal = Math.min(23 * 60 + 59, safeHour * 60 + safeMin + 120);
+      finalEnd = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
     }
 
     if (!day) {

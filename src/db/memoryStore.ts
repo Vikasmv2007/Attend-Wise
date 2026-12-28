@@ -261,6 +261,9 @@ export function memUpdateAcademicEvent(
   const row = state.academicEvents.find((e) => e.id === eventId && e.userId === userId);
   if (!row) return null;
   Object.assign(row, data);
+  if (row.endDate < row.startDate) {
+    row.endDate = row.startDate;
+  }
   return row;
 }
 
@@ -725,14 +728,22 @@ export function memRestoreUserBackup(
   }
 
   for (const rawPa of backup.plannedAbsences || []) {
-    const mappedSubjId =
-      rawPa.subjectId !== null && rawPa.subjectId !== undefined
-        ? subjectIdMap.get(Number(rawPa.subjectId)) ?? null
-        : null;
+    let mappedSubjId: number | null = null;
+    if (rawPa.subjectId !== null && rawPa.subjectId !== undefined) {
+      const found = subjectIdMap.get(Number(rawPa.subjectId));
+      if (found === undefined) continue;
+      mappedSubjId = found;
+    }
+    let mappedSlotId: number | null = null;
+    if (rawPa.slotId !== null && rawPa.slotId !== undefined) {
+      const found = slotIdMap.get(Number(rawPa.slotId));
+      if (found === undefined) continue;
+      mappedSlotId = found;
+    }
     memCreatePlannedAbsence(userId, {
       date: String(rawPa.date || ''),
       subjectId: mappedSubjId,
-      slotId: rawPa.slotId ? slotIdMap.get(Number(rawPa.slotId)) ?? null : null,
+      slotId: mappedSlotId,
       reason: String(rawPa.reason || ''),
       status: String(rawPa.status || 'active'),
     });

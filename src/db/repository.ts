@@ -266,9 +266,21 @@ export async function updateAcademicEvent(
 ) {
   if (!isDatabaseConfigured) return memUpdateAcademicEvent(userId, eventId, data);
   try {
+    const [existing] = await db
+      .select()
+      .from(academicEvents)
+      .where(and(eq(academicEvents.id, eventId), eq(academicEvents.userId, userId)))
+      .limit(1);
+    if (!existing) return null;
+    const nextData = { ...data };
+    const nextStart = nextData.startDate ?? existing.startDate;
+    const nextEnd = nextData.endDate ?? existing.endDate;
+    if (nextEnd < nextStart) {
+      nextData.endDate = nextStart;
+    }
     const [row] = await db
       .update(academicEvents)
-      .set(data)
+      .set(nextData)
       .where(and(eq(academicEvents.id, eventId), eq(academicEvents.userId, userId)))
       .returning();
     return row || null;
@@ -884,15 +896,23 @@ export async function restoreUserBackup(
       }
 
       for (const rawPa of backup.plannedAbsences || []) {
-        const mappedSubjId =
-          rawPa.subjectId !== null && rawPa.subjectId !== undefined
-            ? subjectIdMap.get(Number(rawPa.subjectId)) ?? null
-            : null;
+        let mappedSubjId: number | null = null;
+        if (rawPa.subjectId !== null && rawPa.subjectId !== undefined) {
+          const found = subjectIdMap.get(Number(rawPa.subjectId));
+          if (found === undefined) continue;
+          mappedSubjId = found;
+        }
+        let mappedSlotId: number | null = null;
+        if (rawPa.slotId !== null && rawPa.slotId !== undefined) {
+          const found = slotIdMap.get(Number(rawPa.slotId));
+          if (found === undefined) continue;
+          mappedSlotId = found;
+        }
         await tx.insert(plannedAbsences).values({
           userId,
           date: String(rawPa.date || ''),
           subjectId: mappedSubjId,
-          slotId: rawPa.slotId ? slotIdMap.get(Number(rawPa.slotId)) ?? null : null,
+          slotId: mappedSlotId,
           reason: String(rawPa.reason || ''),
           status: String(rawPa.status || 'active'),
         });

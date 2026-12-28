@@ -1,4 +1,4 @@
-import {
+import type {
   AcademicEvent,
   AttendanceRecord,
   AttendanceStatus,
@@ -609,7 +609,9 @@ export function simulateDayAbsence(
         ? (projectedIfAttendedAtEnd / totalProjectedConducted) * 100
         : fc.currentPercentage ?? 0;
 
-    const projectedIfAbsentAtEnd = Math.max(0, fc.projectedAttended - additionalMissed);
+    const projectedIfAbsentAtEnd = isFutureOrToday
+      ? Math.max(0, fc.projectedAttended - additionalMissed)
+      : fc.projectedAttended;
     const projectedIfAbsentPct =
       totalProjectedConducted > 0
         ? (projectedIfAbsentAtEnd / totalProjectedConducted) * 100
@@ -1186,7 +1188,7 @@ export function generateNotifications(
       const tmrwPlan = input.plannedAbsences.some(
         (p) => p.status === 'active' && p.date === tomorrow
       );
-      if (tmrwPlan) {
+      if (tmrwPlan && !alerts.some((a) => a.id === `plan-warn-${tomorrow}`)) {
         const sim = simulateDayAbsence(tomorrow, input);
         const affected = sim.subjectImpacts
           .filter((s) => !s.keepsAboveRequiredImmediate)
@@ -1394,7 +1396,12 @@ export function simulateMultiWeekPlan(
       const st = subjectStats.get(scheduledSessions[i].subjectId);
       if (!st) continue;
       st.scheduled += 1;
-      if (i < requestedSkips) {
+      const shouldSkip =
+        requestedSkips >= weekClassCount ||
+        (requestedSkips > 0 &&
+          Math.floor(((i + 1) * requestedSkips) / weekClassCount) >
+            Math.floor((i * requestedSkips) / weekClassCount));
+      if (shouldSkip) {
         st.skips += 1;
       }
     }

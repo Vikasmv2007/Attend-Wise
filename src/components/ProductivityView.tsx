@@ -169,6 +169,7 @@ interface Props {
   syncingCalendar: boolean;
   lastCalendarSyncAt: string | null;
   calendarError: string | null;
+  onClearCalendarError?: () => void;
   calendarSyncMessage: string | null;
   emailScanBusy: boolean;
   lastEmailScanAt: string | null;
@@ -225,6 +226,11 @@ const CATEGORIES: Array<{ value: ProductivityCategory; label: string }> = [
   { value: 'goal', label: 'Personal Goal' },
 ];
 
+const EDIT_CATEGORIES: Array<{ value: ProductivityCategory; label: string }> = [
+  ...CATEGORIES,
+  { value: 'other', label: 'Other' },
+];
+
 const STARTER_PROMPTS = [
   'Which upcoming days are safe without touching 1-credit classes or labs?',
   'Plan a 2-hour coding sprint on my next safe evening and sync to Google Calendar',
@@ -245,6 +251,7 @@ export function ProductivityView({
   syncingCalendar,
   lastCalendarSyncAt,
   calendarError,
+  onClearCalendarError,
   calendarSyncMessage,
   emailScanBusy,
   lastEmailScanAt,
@@ -833,9 +840,11 @@ export function ProductivityView({
         return;
       }
       let addedCount = 0;
+      const seenKeys = new Set(appliedKeySet);
       for (const item of parsed.slice(0, 60)) {
         const key = `${item.date}|${item.title.toLowerCase().trim()}`;
-        if (appliedKeySet.has(key)) continue;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
         await onCreateProductivity({
           title: item.title,
           category: /hack/i.test(item.title) ? 'hackathon' : 'coding',
@@ -970,48 +979,84 @@ export function ProductivityView({
         </div>
       )}
 
-      {calendarError && (
-        <div className="p-4 text-xs bg-warn-soft border border-warn/40 rounded-md space-y-2.5">
-          <div className="font-semibold text-ink">
-            Google blocked this Gmail (&ldquo;Error 403: access_denied&rdquo;)
+      {calendarError && (() => {
+        const lowerCalErr = calendarError.toLowerCase();
+        const isAccessDenied =
+          lowerCalErr.includes('access_denied') ||
+          lowerCalErr.includes('testing mode') ||
+          lowerCalErr.includes('test users');
+        const isUnauthorizedDomain = lowerCalErr.includes('not authorized for this domain');
+        const isPopupBlocked = lowerCalErr.includes('blocked the');
+        const isPopupClosed = lowerCalErr.includes('popup was closed');
+        const bannerTitle = isAccessDenied
+          ? 'Google blocked this Gmail ("Error 403: access_denied")'
+          : isUnauthorizedDomain
+          ? 'This domain is not authorized in Firebase Auth'
+          : isPopupBlocked
+          ? 'Browser blocked the Google sign-in popup'
+          : isPopupClosed
+          ? 'Google Calendar & Gmail connection cancelled'
+          : 'Google Calendar & Gmail connection failed';
+
+        return (
+          <div className="p-4 text-xs bg-warn-soft border border-warn/40 rounded-md space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="font-semibold text-ink">{bannerTitle}</div>
+              {onClearCalendarError && (
+                <button
+                  type="button"
+                  onClick={onClearCalendarError}
+                  aria-label="Dismiss Google Calendar error"
+                  className="p-0.5 text-muted hover:text-ink rounded shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <p className="text-muted leading-relaxed">{calendarError}</p>
+            <ul className="list-disc list-inside space-y-1 text-ink/90">
+              {isUnauthorizedDomain ? (
+                <li>
+                  <strong>Enable live sync locally:</strong> Add this hostname under Firebase Console → Authentication → Settings → Authorized domains for project <span className="font-mono font-semibold">inlaid-cocoa-gdzmz</span>, or point <span className="font-mono">firebase-applet-config.json</span> at your own Firebase project.
+                </li>
+              ) : (
+                <li>
+                  <strong>Live Gmail &amp; Calendar sync right now:</strong> Retry and select the Google account that owns this app (or add your Gmail as a Test user if you control <span className="font-mono font-semibold">inlaid-cocoa-gdzmz</span>).
+                </li>
+              )}
+              <li>
+                <strong>No OAuth setup needed:</strong> Use <strong>Paste / Upload Email</strong> to extract events &amp; fix your schedule, plus <strong>Download .ics</strong> / <strong>Open in GCal</strong> links for Calendar.
+              </li>
+            </ul>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onConnectGoogleCalendar}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold aw-btn-3d"
+              >
+                <RefreshCw className="w-3 h-3" />
+                {isAccessDenied ? 'Retry with Owner Gmail' : 'Retry Connection'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowManualEmailBox(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
+              >
+                <Mail className="w-3 h-3 text-accent" />
+                Paste / Upload Email (No OAuth)
+              </button>
+              <button
+                type="button"
+                onClick={handleExportIcs}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
+              >
+                <Download className="w-3 h-3" />
+                Download .ics
+              </button>
+            </div>
           </div>
-          <p className="text-muted leading-relaxed">{calendarError}</p>
-          <ul className="list-disc list-inside space-y-1 text-ink/90">
-            <li>
-              <strong>Live Gmail &amp; Calendar sync right now:</strong> Click <strong>Retry with Owner Gmail</strong> and select the Google account that owns this app (the managed project <span className="font-mono font-semibold">inlaid-cocoa-gdzmz</span> does not let you edit Test users directly).
-            </li>
-            <li>
-              <strong>Using another Gmail right now (no Google block):</strong> Use <strong>Paste / Upload Email</strong> to extract events &amp; fix your schedule, plus <strong>Download .ics</strong> / <strong>Open in GCal</strong> links for Calendar.
-            </li>
-          </ul>
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onConnectGoogleCalendar}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold aw-btn-3d"
-            >
-              <RefreshCw className="w-3 h-3" />
-              Retry with Owner Gmail
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowManualEmailBox(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
-            >
-              <Mail className="w-3 h-3 text-accent" />
-              Paste / Upload Email (No OAuth)
-            </button>
-            <button
-              type="button"
-              onClick={handleExportIcs}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-surface border border-rule text-ink hover:bg-subtle rounded"
-            >
-              <Download className="w-3 h-3" />
-              Download .ics
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {(calendarSyncMessage || statusNote) && (
         <div className="p-3 text-xs text-safe bg-safe-soft border border-safe/30 rounded-md flex flex-wrap items-center justify-between gap-2">
@@ -1732,7 +1777,7 @@ export function ProductivityView({
                               }
                               className="px-2 py-1.5 border border-rule rounded text-xs bg-surface text-ink"
                             >
-                              {CATEGORIES.map((c) => (
+                              {EDIT_CATEGORIES.map((c) => (
                                 <option key={c.value} value={c.value}>
                                   {c.label}
                                 </option>
@@ -2679,7 +2724,7 @@ export function ProductivityView({
                             }
                             className="px-2.5 py-1.5 border border-rule rounded-md text-xs bg-surface text-ink"
                           >
-                            {CATEGORIES.map((c) => (
+                            {EDIT_CATEGORIES.map((c) => (
                               <option key={c.value} value={c.value}>
                                 {c.label}
                               </option>

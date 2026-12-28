@@ -1108,7 +1108,8 @@ export function CalendarView({
                           title: r.title.trim(),
                           eventType: r.eventType,
                           startDate: r.startDate,
-                          endDate: r.endDate || r.startDate,
+                          endDate:
+                            r.endDate && r.endDate >= r.startDate ? r.endDate : r.startDate,
                           affectsAttendance: r.affectsAttendance,
                           substituteDayOfWeek: r.substituteDayOfWeek,
                           description: r.description,

@@ -385,7 +385,7 @@ export function OnboardingWizard({
           title: ev.title.trim(),
           eventType: ev.eventType,
           startDate: ev.startDate,
-          endDate: ev.endDate || ev.startDate,
+          endDate: ev.endDate && ev.endDate >= ev.startDate ? ev.endDate : ev.startDate,
           affectsAttendance: ev.affectsAttendance,
           substituteDayOfWeek: ev.substituteDayOfWeek,
           description: ev.description,

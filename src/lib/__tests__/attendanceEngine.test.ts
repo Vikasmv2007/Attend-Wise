@@ -7,13 +7,16 @@ import {
   computeMaxAdditionalMissableSemester,
   computeSafeConsecutiveSkipsNow,
   computeSubjectForecasts,
-  EngineInput,
   findProductivityDays,
+  generateNotifications,
   getEffectiveSessionsForDate,
   simulateAbsenceTrackerPlan,
   simulateDayAbsence,
+  simulateMultiWeekPlan,
 } from '../attendanceEngine.ts';
-import { Subject, TimetableSlot } from '../../types/attendwise.ts';
+import type { EngineInput } from '../attendanceEngine.ts';
+import { DEFAULT_NOTIFICATION_PREFS } from '../../types/attendwise.ts';
+import type { Subject, TimetableSlot } from '../../types/attendwise.ts';
 
 function makeBaseInput(overrides: Partial<EngineInput> = {}): EngineInput {
   const subjects: Subject[] = [
@@ -465,4 +468,58 @@ test('findProductivityDays strictly blocks 1-credit subjects, labs, days below 7
   const unconfMon = unconfDays.find((d) => d.date === '2026-12-07')!;
   assert.equal(unconfMon.reason, 'caution_day');
   assert.equal(unconfMon.eligibleForProductivityLeave, false);
+});
+
+test('simulateDayAbsence does not double-penalize past unfinalized dates', () => {
+  // referenceDate is 2026-12-07 (Mon); 2026-12-02 is prior Wed (Java class slot 104)
+  const input = makeBaseInput();
+  const baseJava = computeSubjectForecasts(input).find((f) => f.subject.id === 1)!;
+  const sim = simulateDayAbsence('2026-12-02', input);
+  const javaImpact = sim.subjectImpacts.find((s) => s.subjectId === 1)!;
+
+  const expectedAbsentPct = (baseJava.projectedAttended / (baseJava.projectedConducted + 1)) * 100;
+  const expectedAttendPct =
+    ((baseJava.projectedAttended + 1) / (baseJava.projectedConducted + 1)) * 100;
+  assert.ok(Math.abs(javaImpact.projectedIfAbsentPct - expectedAbsentPct) < 1e-6);
+  assert.ok(Math.abs(javaImpact.projectedIfAttendedPct - expectedAttendPct) < 1e-6);
+});
+
+test('generateNotifications does not emit duplicate alerts for tomorrow planned absence', () => {
+  // 2026-12-08 is Tuesday; add a Tuesday slot for CN (24/35 = 68.57%, critical)
+  const input = makeBaseInput({
+    timetableSlots: [
+      ...makeBaseInput().timetableSlots,
+      { id: 105, subjectId: 2, dayOfWeek: 2, startTime: '09:00', endTime: '10:00', room: 'A102', sessionType: 'lecture' },
+    ],
+    plannedAbsences: [
+      { id: 91, date: '2026-12-08', subjectId: 2, slotId: 105, reason: 'Appointment', status: 'active' },
+    ],
+  });
+  const forecasts = computeSubjectForecasts(input);
+  const alerts = generateNotifications(input, forecasts, {
+    ...DEFAULT_NOTIFICATION_PREFS,
+    upcomingReminders: true,
+    plannedAbsenceWarnings: true,
+  });
+  const tmrwPlanAlerts = alerts.filter(
+    (a) => a.type === 'planned_absence_warning' && a.date === '2026-12-08'
+  );
+  assert.equal(tmrwPlanAlerts.length, 1);
+});
+
+test('simulateMultiWeekPlan distributes skips across subjects instead of front-loading Monday', () => {
+  const input = makeBaseInput({
+    timetableSlots: [
+      { id: 1, subjectId: 1, dayOfWeek: 1, startTime: '09:00', endTime: '10:00', room: 'A1', sessionType: 'lecture' },
+      { id: 2, subjectId: 1, dayOfWeek: 1, startTime: '10:00', endTime: '11:00', room: 'A1', sessionType: 'lecture' },
+      { id: 3, subjectId: 2, dayOfWeek: 3, startTime: '09:00', endTime: '10:00', room: 'A2', sessionType: 'lecture' },
+      { id: 4, subjectId: 3, dayOfWeek: 5, startTime: '09:00', endTime: '10:00', room: 'A3', sessionType: 'lecture' },
+    ],
+  });
+  const res = simulateMultiWeekPlan(input, 1, { 0: 2 }, {}, 75);
+  assert.equal(res.totalPlannedSkips, 2);
+  const java = res.subjects.find((s) => s.subjectId === 1)!;
+  // With even distribution over 4 sessions [J, J, CN, OS] and K=2 skips,
+  // Java should only get 1 skip (not both skips dumped onto Monday morning).
+  assert.equal(java.estimatedSkips, 1);
 });

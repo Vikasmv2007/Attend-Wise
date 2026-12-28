@@ -131,19 +131,20 @@ export function AbsencePlannerView({
   const subjectSimResult = useMemo(() => {
     if (!selectedForecast) return null;
     const f = selectedForecast;
-    const misses = Math.min(hypotheticalMisses, Math.max(0, f.upcomingClassesCount));
+    const misses = Math.max(0, Math.min(hypotheticalMisses, Math.max(0, f.upcomingClassesCount)));
     const immediateConducted = f.conducted + misses;
     const immediatePct = immediateConducted > 0 ? (f.attended / immediateConducted) * 100 : null;
     const semesterAttended = Math.max(0, f.projectedAttended - misses);
     const semesterPct =
       f.projectedConducted > 0 ? (semesterAttended / f.projectedConducted) * 100 : immediatePct;
+    const EPSILON = 1e-9;
 
     return {
       misses,
       immediatePct,
       semesterPct,
-      violatesImmediate: immediatePct !== null && immediatePct < f.requiredPercentage,
-      violatesSemester: semesterPct !== null && semesterPct < f.requiredPercentage,
+      violatesImmediate: immediatePct !== null && immediatePct + EPSILON < f.requiredPercentage,
+      violatesSemester: semesterPct !== null && semesterPct + EPSILON < f.requiredPercentage,
     };
   }, [selectedForecast, hypotheticalMisses]);
 
