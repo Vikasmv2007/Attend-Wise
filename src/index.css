@@ -571,3 +571,81 @@
     }
   }
 }
+
+/* AttendWise glass polish: paste at the very END of src/index.css */
+:root {
+  --radius-md: 12px;
+  --text-xs: 0.8125rem;
+}
+.text-\[10px\], .text-\[11px\] { font-size: 12px; }
+
+/* Aurora glow behind the glass (dark) */
+.dark body {
+  background-image:
+    radial-gradient(ellipse 60% 48% at 10% -6%, rgba(37, 68, 245, .40), transparent 62%),
+    radial-gradient(ellipse 50% 44% at 94% 6%, rgba(139, 92, 246, .32), transparent 60%),
+    radial-gradient(ellipse 48% 40% at 84% 100%, rgba(16, 185, 129, .22), transparent 62%),
+    radial-gradient(ellipse 40% 34% at 8% 96%, rgba(245, 158, 11, .14), transparent 60%);
+}
+
+/* Glass cards, including flat boxes */
+.dark .aw-card-3d,
+.dark .bg-surface.border.rounded-md {
+  background: linear-gradient(160deg, rgba(255,255,255,.085), rgba(255,255,255,.025));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255,255,255,.09);
+  border-top-color: rgba(255,255,255,.24);
+  border-radius: 20px;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.08),
+    0 5px 0 rgba(2,3,8,.7),
+    0 24px 48px -22px rgba(37,68,245,.55);
+}
+.dark .aw-card-3d-lift:hover {
+  transform: perspective(900px) translateY(-5px) rotateX(2deg);
+  border-color: rgba(139,92,246,.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.14),
+    0 9px 0 rgba(2,3,8,.75),
+    0 32px 60px -20px rgba(139,92,246,.6);
+}
+/* No double blur on cards inside cards */
+.dark .aw-card-3d .aw-card-3d,
+.dark .aw-card-3d .bg-surface.border.rounded-md {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+}
+
+/* Sidebar */
+.dark .aw-sidebar-surface {
+  background: rgba(10,12,24,.5);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border-right-color: rgba(255,255,255,.1);
+}
+
+/* Give flat coloured buttons a 3D edge */
+button.bg-safe, button.bg-crit, button.bg-accent {
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 4px 0 rgba(0,0,0,.35), 0 10px 20px -8px rgba(0,0,0,.5);
+}
+button.bg-safe:active, button.bg-crit:active, button.bg-accent:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 rgba(0,0,0,.35);
+}
+
+/* Inputs */
+.dark :is(input:not([type=checkbox],[type=radio],[type=range]), select, textarea) {
+  border-radius: 12px;
+  background-color: rgba(255,255,255,.05);
+}
+.dark select option { background: #10131e; }
+
+/* Bigger, tighter headings */
+h1 { letter-spacing: -.035em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dark .aw-card-3d-lift:hover { transform: none; }
+}
