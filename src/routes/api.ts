@@ -1616,7 +1616,7 @@ apiRouter.post('/productivity/sync-emails', aiParseRateLimiter, async (req: Auth
 });
 
 // Voqalize voice session routes (secret sk_ key stays strictly on the server)
-const VOQALIZE_SESSIONS_CONNECT_URL = 'https://app.voqalize.com/api/v1/sessions.connect';
+const VOQALIZE_SESSIONS_CONNECT_URL = 'https://signal.voqalize.com/api/v1/sessions.connect';
 
 function getVoqalizeConfigStatus() {
   const agentId = (process.env.VOQALIZE_AGENT_ID || '').trim();
