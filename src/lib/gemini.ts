@@ -5291,6 +5291,319 @@ ${compactEmailsText}`;
   return heuristicAnalyzeEmails();
 }
 
+export type VoiceAllowedTab =
+  | 'dashboard'
+  | 'calendar'
+  | 'attendance'
+  | 'absence'
+  | 'productivity'
+  | 'analytics'
+  | 'settings';
+
+const VOICE_ALLOWED_TABS = new Set<string>([
+  'dashboard',
+  'calendar',
+  'attendance',
+  'absence',
+  'productivity',
+  'analytics',
+  'settings',
+]);
+
+export interface VoiceAssistantContext {
+  student_name: string;
+  today_date: string;
+  default_min_attendance: number;
+  overall_percentage: number | null;
+  total_attended: number;
+  total_conducted: number;
+  total_missed: number;
+  subjects: Array<{
+    name: string;
+    code: string;
+    credits: number;
+    attended: number;
+    conducted: number;
+    percentage: number | null;
+    required: number;
+    status: string;
+    safe_skips_now: number;
+    safe_skips_semester: number;
+    classes_needed_to_recover: number | null;
+  }>;
+  today_classes: Array<{
+    subject: string;
+    code: string;
+    startTime: string;
+    endTime: string;
+    room: string;
+    sessionType: string;
+    status: string;
+  }>;
+}
+
+export interface VoiceAssistantResult {
+  reply: string;
+  navigateTo: VoiceAllowedTab | null;
+  source: 'gemini' | 'groq' | 'local';
+}
+
+function detectRequestedTab(lower: string): VoiceAllowedTab | null {
+  const navIntent = /\b(open|show|go to|navigate|take me to|switch to)\b/.test(lower);
+  if (!navIntent) return null;
+  if (/\bcalendar|schedule|timetable\b/.test(lower)) return 'calendar';
+  if (/\babsence|leave|holiday|off day|bunk planner\b/.test(lower)) return 'absence';
+  if (/\bproductivity|task|free day|hackathon|event\b/.test(lower)) return 'productivity';
+  if (/\banalytic|chart|graph|report|trend\b/.test(lower)) return 'analytics';
+  if (/\bsetting|profile|reminder|notification|theme\b/.test(lower)) return 'settings';
+  if (/\battendance|subject|course\b/.test(lower)) return 'attendance';
+  if (/\bdashboard|home|overview\b/.test(lower)) return 'dashboard';
+  return null;
+}
+
+function answerVoiceLocally(question: string, ctx: VoiceAssistantContext): VoiceAssistantResult {
+  const q = question.trim();
+  const lower = q.toLowerCase();
+
+  const requestedTab = detectRequestedTab(lower);
+  if (requestedTab) {
+    const labelMap: Record<VoiceAllowedTab, string> = {
+      dashboard: 'Dashboard',
+      calendar: 'Calendar',
+      attendance: 'Attendance',
+      absence: 'Absence Planner',
+      productivity: 'Productivity',
+      analytics: 'Analytics',
+      settings: 'Settings',
+    };
+    return {
+      reply: `Opening ${labelMap[requestedTab]} for you.`,
+      navigateTo: requestedTab,
+      source: 'local',
+    };
+  }
+
+  // Specific subject match
+  const matchedSubject = ctx.subjects.find((s) => {
+    const name = s.name.toLowerCase();
+    const code = s.code.toLowerCase();
+    return (
+      (code && code.length >= 2 && lower.includes(code)) ||
+      (name && name.length >= 3 && lower.includes(name)) ||
+      name
+        .split(/\s+/)
+        .filter((w) => w.length >= 4)
+        .some((w) => lower.includes(w))
+    );
+  });
+
+  if (matchedSubject) {
+    if (matchedSubject.percentage === null || matchedSubject.conducted === 0) {
+      return {
+        reply: `${matchedSubject.name} has no classes recorded yet.`,
+        navigateTo: null,
+        source: 'local',
+      };
+    }
+    const creditNote =
+      matchedSubject.credits === 1
+        ? ' This is a 1-credit subject, so avoid skipping it.'
+        : '';
+    if (matchedSubject.percentage < matchedSubject.required) {
+      const recoveryText =
+        matchedSubject.classes_needed_to_recover !== null
+          ? ` You need to attend the next ${matchedSubject.classes_needed_to_recover} classes in a row to reach ${matchedSubject.required}%.`
+          : ` It may not be possible to reach ${matchedSubject.required}% this semester without extra classes.`;
+      return {
+        reply: `You are at ${matchedSubject.percentage.toFixed(1)}% in ${matchedSubject.name} (${matchedSubject.attended} of ${matchedSubject.conducted}).${recoveryText}${creditNote}`,
+        navigateTo: null,
+        source: 'local',
+      };
+    }
+    return {
+      reply: `You are at ${matchedSubject.percentage.toFixed(1)}% in ${matchedSubject.name} (${matchedSubject.attended} of ${matchedSubject.conducted}). You can safely miss ${matchedSubject.safe_skips_now} consecutive class${matchedSubject.safe_skips_now === 1 ? '' : 'es'} right now.${creditNote}`,
+      navigateTo: null,
+      source: 'local',
+    };
+  }
+
+  // Today's classes
+  if (/\b(today|class|classes|lecture|lab|schedule|next)\b/.test(lower)) {
+    const active = ctx.today_classes.filter((c) => c.status !== 'cancelled');
+    if (active.length === 0) {
+      return {
+        reply:
+          ctx.subjects.length === 0
+            ? 'You have not added your subjects or timetable yet. Say open attendance to set them up.'
+            : `You have no classes scheduled for today (${ctx.today_date}).`,
+        navigateTo: null,
+        source: 'local',
+      };
+    }
+    const summary = active
+      .slice(0, 6)
+      .map((c) => {
+        const room = c.room ? ` in ${c.room}` : '';
+        return `${c.subject} at ${c.startTime}${room}`;
+      })
+      .join(', ');
+    const more = active.length > 6 ? `, plus ${active.length - 6} more` : '';
+    return {
+      reply: `You have ${active.length} class${active.length === 1 ? '' : 'es'} today: ${summary}${more}.`,
+      navigateTo: null,
+      source: 'local',
+    };
+  }
+
+  // Below required / at-risk
+  if (/\b(risk|below|low|danger|short|recover|warning|critical|problem|worst)\b/.test(lower)) {
+    const below = ctx.subjects.filter(
+      (s) => s.percentage !== null && s.percentage < s.required
+    );
+    if (below.length === 0) {
+      return {
+        reply:
+          ctx.overall_percentage === null
+            ? 'No attendance has been recorded yet.'
+            : `Good news — none of your subjects are below their required percentage. Overall you are at ${ctx.overall_percentage.toFixed(1)}%.`,
+        navigateTo: null,
+        source: 'local',
+      };
+    }
+    const list = below
+      .slice(0, 4)
+      .map((s) =>
+        s.classes_needed_to_recover !== null
+          ? `${s.name} at ${s.percentage?.toFixed(1)}% (need ${s.classes_needed_to_recover} classes)`
+          : `${s.name} at ${s.percentage?.toFixed(1)}%`
+      )
+      .join(', ');
+    return {
+      reply: `You have ${below.length} subject${below.length === 1 ? '' : 's'} below target: ${list}.`,
+      navigateTo: null,
+      source: 'local',
+    };
+  }
+
+  // Safe skips
+  if (/\b(skip|bunk|miss|leave|absent|off)\b/.test(lower)) {
+    const skippable = ctx.subjects
+      .filter((s) => s.credits !== 1 && s.safe_skips_now > 0)
+      .sort((a, b) => b.safe_skips_now - a.safe_skips_now);
+    if (skippable.length === 0) {
+      return {
+        reply:
+          'You do not have any safe consecutive skips right now without risking your required percentage or 1-credit classes.',
+        navigateTo: null,
+        source: 'local',
+      };
+    }
+    const top = skippable
+      .slice(0, 3)
+      .map((s) => `${s.name} (${s.safe_skips_now} safe)`)
+      .join(', ');
+    return {
+      reply: `Subjects with safe skips right now: ${top}. Avoid skipping labs or 1-credit courses.`,
+      navigateTo: null,
+      source: 'local',
+    };
+  }
+
+  // Overall attendance default
+  if (ctx.overall_percentage === null || ctx.total_conducted === 0) {
+    return {
+      reply:
+        'You have not recorded any classes yet. Add your subjects and attendance in the Attendance tab, then ask me again.',
+      navigateTo: null,
+      source: 'local',
+    };
+  }
+  const belowCount = ctx.subjects.filter(
+    (s) => s.percentage !== null && s.percentage < s.required
+  ).length;
+  const riskLine =
+    belowCount > 0
+      ? ` ${belowCount} subject${belowCount === 1 ? ' is' : 's are'} below target.`
+      : ' All recorded subjects are meeting their target.';
+  return {
+    reply: `Your overall attendance is ${ctx.overall_percentage.toFixed(1)}% (${ctx.total_attended} attended out of ${ctx.total_conducted} conducted).${riskLine}`,
+    navigateTo: null,
+    source: 'local',
+  };
+}
+
+export async function answerVoiceAssistantQuestion(params: {
+  question: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  context: VoiceAssistantContext;
+}): Promise<VoiceAssistantResult> {
+  const { question, history, context } = params;
+  const systemInstruction = [
+    'You are the built-in AttendWise voice assistant for a college student.',
+    'Respond ONLY with a valid JSON object: {"reply": string, "navigateTo": string | null}.',
+    'Allowed navigateTo values: "dashboard", "calendar", "attendance", "absence", "productivity", "analytics", "settings", or null.',
+    'Keep "reply" concise (1 to 3 short spoken sentences), plain text without markdown, bullets, or emojis.',
+    'Base every number strictly on the provided student data JSON. Do not invent classes or percentages.',
+    'Remind the student not to skip 1-credit courses or labs lightly when relevant.',
+  ].join(' ');
+
+  const recentTurns = history
+    .slice(-6)
+    .map((t) => `${t.role === 'user' ? 'Student' : 'Assistant'}: ${t.text}`)
+    .join('\n');
+
+  const prompt = [
+    `Student attendance data JSON:\n${JSON.stringify(context)}`,
+    recentTurns ? `Recent conversation:\n${recentTurns}` : '',
+    `Student question: ${question}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const normalize = (raw: unknown): VoiceAssistantResult | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const reply = typeof obj.reply === 'string' ? obj.reply.replace(/[*_`#]+/g, '').trim() : '';
+    if (!reply) return null;
+    const navRaw = typeof obj.navigateTo === 'string' ? obj.navigateTo.trim().toLowerCase() : '';
+    const navigateTo = VOICE_ALLOWED_TABS.has(navRaw) ? (navRaw as VoiceAllowedTab) : null;
+    return { reply: reply.slice(0, 600), navigateTo, source: 'gemini' };
+  };
+
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction: systemInstruction,
+          store: false,
+        }),
+        18000
+      );
+      const parsed = normalize(extractJsonObjectOrArray((interaction.output_text ?? '').trim()));
+      if (parsed) return parsed;
+    } catch (err) {
+      console.warn('Voice assistant Gemini fallback:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  const groqKey = getGroqApiKey();
+  if (groqKey) {
+    try {
+      const rawText = await callGroqAPI(prompt, systemInstruction);
+      const parsed = normalize(extractJsonObjectOrArray(rawText));
+      if (parsed) return { ...parsed, source: 'groq' };
+    } catch (err) {
+      console.warn('Voice assistant Groq fallback:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  return answerVoiceLocally(question, context);
+}
+
+
 
 
 

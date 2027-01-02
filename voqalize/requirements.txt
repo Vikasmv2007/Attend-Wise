@@ -1,0 +1,1 @@
+voqalize-agent-sdk[gemini]==0.18.0

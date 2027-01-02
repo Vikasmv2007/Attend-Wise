@@ -7,6 +7,7 @@ import {
 } from '../db/schema.ts';
 import {
   analyzeEmailsAndFixSchedule,
+  answerVoiceAssistantQuestion,
   GeminiServiceError,
   parseAbsencePlanText,
   parseAcademicCalendarDocument,
@@ -14,10 +15,13 @@ import {
   runProductivityAgent,
   type ScannedEmailInput,
   searchUpcomingEvents,
+  type VoiceAssistantContext,
 } from '../lib/gemini.ts';
 import {
+  computeOverallSummary,
   computeSubjectForecasts,
   findProductivityDays,
+  getEffectiveSessionsForDate,
   type EngineInput,
 } from '../lib/attendanceEngine.ts';
 import type {
@@ -30,6 +34,13 @@ import type {
 } from '../types/attendwise.ts';
 
 export const apiRouter = Router();
+
+function formatLocalISODate(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 function createIpRateLimiter(maxRequests: number, windowMs: number, label: string) {
   const buckets = new Map<string, number[]>();
@@ -1158,7 +1169,7 @@ apiRouter.post('/parse-absence-plan', aiParseRateLimiter, async (req: AuthReques
     const workspace = snapshotCtx ? null : await repo.getUserWorkspace(req.dbUser!.id);
     const referenceDate = isISODate(b.referenceDate)
       ? b.referenceDate
-      : new Date().toISOString().slice(0, 10);
+      : formatLocalISODate();
 
     const parsed = await parseAbsencePlanText({
       promptText,
@@ -1210,7 +1221,7 @@ apiRouter.post('/productivity/agent', aiParseRateLimiter, async (req: AuthReques
 
     const referenceDate = isISODate(b.referenceDate)
       ? b.referenceDate
-      : new Date().toISOString().slice(0, 10);
+      : formatLocalISODate();
 
     const history = Array.isArray(b.history)
       ? b.history
@@ -1477,7 +1488,7 @@ apiRouter.post('/productivity/search-events', aiParseRateLimiter, async (req: Au
     const b = isPlainObject(req.body) ? req.body : {};
     const referenceDate = isISODate(b.referenceDate)
       ? b.referenceDate
-      : new Date().toISOString().slice(0, 10);
+      : formatLocalISODate();
     const topic = typeof b.topic === 'string' ? b.topic.slice(0, 200) : '';
     const location = typeof b.location === 'string' ? b.location.slice(0, 120) : '';
     const website = typeof b.website === 'string' ? b.website.slice(0, 300) : '';
@@ -1503,7 +1514,7 @@ apiRouter.post('/productivity/sync-emails', aiParseRateLimiter, async (req: Auth
     const b = isPlainObject(req.body) ? req.body : {};
     const referenceDate = isISODate(b.referenceDate)
       ? b.referenceDate
-      : new Date().toISOString().slice(0, 10);
+      : formatLocalISODate();
 
     if (!Array.isArray(b.emails)) {
       return res.status(400).json({ error: 'Missing scanned email list.' });
@@ -1603,4 +1614,267 @@ apiRouter.post('/productivity/sync-emails', aiParseRateLimiter, async (req: Auth
     res.status(500).json({ error: 'Failed to analyze emails for schedule updates' });
   }
 });
+
+// Voqalize voice session routes (secret sk_ key stays strictly on the server)
+const VOQALIZE_SESSIONS_CONNECT_URL = 'https://app.voqalize.com/api/v1/sessions.connect';
+
+function getVoqalizeConfigStatus() {
+  const agentId = (process.env.VOQALIZE_AGENT_ID || '').trim();
+  const agentSecret = (process.env.VOQALIZE_AGENT_SECRET || '').trim();
+  const cortexUrl = (process.env.VOQALIZE_CORTEX_URL || '').trim();
+  const missing: string[] = [];
+  if (!agentId) missing.push('VOQALIZE_AGENT_ID');
+  if (!agentSecret) missing.push('VOQALIZE_AGENT_SECRET');
+  return {
+    configured: Boolean(agentId && agentSecret),
+    cortexConfigured: Boolean(cortexUrl),
+    missing,
+  };
+}
+
+function mapVoqalizeErrorMessage(status: number, bodyText: string): string {
+  let code = '';
+  let detail = '';
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    const errObj = isPlainObject(parsed.error) ? parsed.error : null;
+    code =
+      typeof errObj?.code === 'string'
+        ? errObj.code
+        : typeof parsed.error === 'string'
+        ? parsed.error
+        : typeof parsed.code === 'string'
+        ? parsed.code
+        : '';
+    detail =
+      typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof parsed.info === 'string'
+        ? parsed.info
+        : typeof parsed.message === 'string'
+        ? parsed.message
+        : typeof parsed.detail === 'string'
+        ? parsed.detail
+        : '';
+  } catch {
+    detail = bodyText.slice(0, 220);
+  }
+  const combined = `${code} ${detail}`.toLowerCase();
+  if (status === 409 || combined.includes('agent_not_configured')) {
+    return 'This Voqalize agent is not connected to a brain yet. Turn on Cortex and start voqalize/brain.py (or pick a Hosted agent in app.voqalize.com).';
+  }
+  if (status === 403 || combined.includes('origin_not_allowed')) {
+    return 'Voqalize rejected the request origin or key. Verify VOQALIZE_AGENT_SECRET is an sk_ secret key created for this agent.';
+  }
+  if (combined.includes('recording_not_permitted')) {
+    return 'Recording requires an sk_ secret key and user consent.';
+  }
+  if (combined.includes('invalid_config')) {
+    return 'Voqalize rejected the voice/language configuration. Check your agent settings in app.voqalize.com.';
+  }
+  if (status === 401) {
+    return 'Invalid VOQALIZE_AGENT_SECRET. Create a fresh sk_ key on the Connect tab in app.voqalize.com.';
+  }
+  if (status === 422) {
+    return `Voqalize rejected the session request fields: ${detail || 'check agent configuration'}.`;
+  }
+  return detail ? `Voqalize error (${status}): ${detail}` : `Unable to start Voqalize voice session (HTTP ${status}).`;
+}
+
+async function buildVoiceAttendanceContext(
+  req: AuthRequest,
+  b: Record<string, unknown>
+): Promise<VoiceAssistantContext> {
+  const referenceDate = isISODate(b.referenceDate)
+    ? b.referenceDate
+    : formatLocalISODate();
+
+  const snapshot = isPlainObject(b.workspaceSnapshot) ? b.workspaceSnapshot : null;
+  const workspace = snapshot
+    ? {
+        subjects: Array.isArray(snapshot.subjects) ? (snapshot.subjects as Subject[]) : [],
+        timetableSlots: Array.isArray(snapshot.timetableSlots)
+          ? (snapshot.timetableSlots as TimetableSlot[])
+          : [],
+        academicEvents: Array.isArray(snapshot.academicEvents)
+          ? (snapshot.academicEvents as AcademicEvent[])
+          : [],
+        attendanceRecords: Array.isArray(snapshot.attendanceRecords)
+          ? (snapshot.attendanceRecords as AttendanceRecord[])
+          : [],
+        plannedAbsences: Array.isArray(snapshot.plannedAbsences)
+          ? (snapshot.plannedAbsences as PlannedAbsence[])
+          : [],
+        profile: isPlainObject(snapshot.profile)
+          ? {
+              name: typeof snapshot.profile.name === 'string' ? snapshot.profile.name.slice(0, 120) : '',
+              workingDays: Array.isArray(snapshot.profile.workingDays)
+                ? snapshot.profile.workingDays.map(Number)
+                : [1, 2, 3, 4, 5],
+              defaultMinAttendance: Number(snapshot.profile.defaultMinAttendance) || 75,
+              semesterStartDate: String(snapshot.profile.semesterStartDate || ''),
+              semesterEndDate: String(snapshot.profile.semesterEndDate || ''),
+            }
+          : null,
+      }
+    : await repo.getUserWorkspace(req.dbUser!.id);
+
+  const engineInput: EngineInput = {
+    subjects: workspace.subjects,
+    timetableSlots: workspace.timetableSlots,
+    academicEvents: workspace.academicEvents,
+    attendanceRecords: workspace.attendanceRecords,
+    plannedAbsences: workspace.plannedAbsences,
+    workingDays: workspace.profile?.workingDays || [1, 2, 3, 4, 5],
+    defaultMinAttendance: workspace.profile?.defaultMinAttendance || 75,
+    semesterStartDate: workspace.profile?.semesterStartDate || '',
+    semesterEndDate: workspace.profile?.semesterEndDate || '',
+    referenceDate,
+  };
+
+  const forecasts = computeSubjectForecasts(engineInput);
+  const overall = computeOverallSummary(forecasts, engineInput.defaultMinAttendance);
+  const todayClasses = getEffectiveSessionsForDate(referenceDate, engineInput).map((s) => ({
+    subject: s.subjectName,
+    code: s.subjectCode,
+    startTime: s.startTime,
+    endTime: s.endTime,
+    room: s.room,
+    sessionType: s.sessionType,
+    status: s.status,
+  }));
+
+  return {
+    student_name: (workspace.profile?.name || req.dbUser?.name || 'Student').slice(0, 80),
+    today_date: referenceDate,
+    default_min_attendance: engineInput.defaultMinAttendance,
+    overall_percentage: overall.overallPercentage,
+    total_attended: overall.totalAttended,
+    total_conducted: overall.totalConducted,
+    total_missed: overall.totalMissed,
+    subjects: forecasts.slice(0, 25).map((f) => ({
+      name: f.subject.name,
+      code: f.subject.code,
+      credits: f.subject.credits ?? 3,
+      attended: f.attended,
+      conducted: f.conducted,
+      percentage: f.currentPercentage !== null ? Number(f.currentPercentage.toFixed(1)) : null,
+      required: f.requiredPercentage,
+      status: f.status,
+      safe_skips_now: f.safeConsecutiveSkipsNow,
+      safe_skips_semester: f.maxAdditionalMissableSemester,
+      classes_needed_to_recover: f.classesNeededToRecover,
+    })),
+    today_classes: todayClasses.slice(0, 15),
+  };
+}
+
+apiRouter.post('/voice/ask', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const b = isPlainObject(req.body) ? req.body : {};
+    const question = typeof b.question === 'string' ? b.question.trim() : '';
+    if (!question) {
+      return res.status(400).json({ error: 'Please ask a question.' });
+    }
+    if (question.length > 600) {
+      return res.status(400).json({ error: 'Question must be 600 characters or fewer.' });
+    }
+
+    const history = Array.isArray(b.history)
+      ? b.history
+          .slice(-8)
+          .filter(
+            (h): h is { role: 'user' | 'assistant'; text: string } =>
+              isPlainObject(h) &&
+              (h.role === 'user' || h.role === 'assistant') &&
+              typeof h.text === 'string'
+          )
+          .map((h) => ({ role: h.role, text: h.text.slice(0, 500) }))
+      : [];
+
+    const context = await buildVoiceAttendanceContext(req, b);
+    const result = await answerVoiceAssistantQuestion({ question, history, context });
+    return res.json(result);
+  } catch (error: unknown) {
+    console.error('Built-in voice ask error:', error);
+    return res.status(500).json({ error: 'Unable to answer right now. Please try again.' });
+  }
+});
+
+apiRouter.get('/voice/status', (_req: AuthRequest, res: Response) => {
+  res.json(getVoqalizeConfigStatus());
+});
+
+apiRouter.post('/voice/start', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const status = getVoqalizeConfigStatus();
+    if (!status.configured) {
+      return res.status(503).json({
+        error: `Voqalize is not configured yet. Add ${status.missing.join(' and ')} to your server environment secrets.`,
+        code: 'voqalize_not_configured',
+        missing: status.missing,
+      });
+    }
+
+    const agentId = process.env.VOQALIZE_AGENT_ID!.trim();
+    const agentSecret = process.env.VOQALIZE_AGENT_SECRET!.trim();
+    if (agentSecret.startsWith('pk_')) {
+      return res.status(503).json({
+        error: 'VOQALIZE_AGENT_SECRET must be a server-side secret key (starts with sk_), not a publishable pk_ key.',
+        code: 'voqalize_wrong_key_type',
+      });
+    }
+    const b = isPlainObject(req.body) ? req.body : {};
+    const voiceCtx = await buildVoiceAttendanceContext(req, b);
+    const initContext = {
+      user_id: String(req.user?.uid || req.dbUser?.id || 'student'),
+      ...voiceCtx,
+    };
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    let upstream: globalThis.Response;
+    try {
+      upstream = await fetch(VOQALIZE_SESSIONS_CONNECT_URL, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${agentSecret}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          agent_id: agentId,
+          config: {
+            record: false,
+          },
+          init: initContext,
+        }),
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    const rawText = await upstream.text();
+    if (!upstream.ok) {
+      return res
+        .status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502)
+        .json({ error: mapVoqalizeErrorMessage(upstream.status, rawText) });
+    }
+
+    let connectParams: Record<string, unknown>;
+    try {
+      connectParams = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      return res.status(502).json({ error: 'Voqalize returned an unexpected non-JSON response. Please try again.' });
+    }
+    return res.json(connectParams);
+  } catch (error: unknown) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      return res.status(504).json({ error: 'Timed out connecting to Voqalize. Please try again.' });
+    }
+    console.error('Voqalize session start error:', error);
+    return res.status(500).json({ error: 'Failed to start Voqalize voice session.' });
+  }
+});
+
 

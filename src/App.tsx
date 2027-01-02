@@ -16,6 +16,7 @@ import {
   Mail,
   MapPin,
   Menu,
+  Mic,
   RefreshCw,
   Rocket,
   Settings,
@@ -89,6 +90,7 @@ import {
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { ThemeToggle } from './components/ThemeToggle.tsx';
+import { BuiltInVoicePanel } from './components/BuiltInVoicePanel.tsx';
 import {
   buildGoogleCalendarTemplateUrl,
   createGoogleCalendarEvent,
@@ -193,6 +195,8 @@ function AttendWiseShell() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
   const [forceOnboarding, setForceOnboarding] = useState(false);
   const [showLanding, setShowLanding] = useState(false);
 
@@ -2098,6 +2102,21 @@ function AttendWiseShell() {
             >
               <Home className="w-4 h-4 text-accent" />
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNotifDrawerOpen(false);
+                setVoiceOpen((o) => !o);
+              }}
+              aria-label="Voice Assistant"
+              title="Voice Assistant (Voqalize)"
+              className="relative aw-btn-3d-secondary w-9 h-9 inline-flex items-center justify-center text-ink"
+            >
+              <Mic className={`w-4 h-4 ${voiceCallActive ? 'text-safe' : 'text-accent'}`} />
+              {voiceCallActive && (
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-safe ring-2 ring-canvas animate-pulse" />
+              )}
+            </button>
             <ThemeToggle />
             <button
               type="button"
@@ -2836,6 +2855,23 @@ function AttendWiseShell() {
           </div>
         </div>
       )}
+
+      <BuiltInVoicePanel
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
+        todayDate={todayDate}
+        useFirestore={useFirestore}
+        workspaceSnapshot={{
+          profile: workspace.profile,
+          subjects: workspace.subjects,
+          timetableSlots: workspace.timetableSlots,
+          academicEvents: workspace.academicEvents,
+          attendanceRecords: workspace.attendanceRecords,
+          plannedAbsences: workspace.plannedAbsences,
+        }}
+        onNavigateTab={(tab) => setActiveTab(tab as NavTab)}
+        onCallStateChange={setVoiceCallActive}
+      />
     </div>
   );
 }

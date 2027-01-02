@@ -263,7 +263,8 @@ export function parsePastedEmailsToItems(rawText: string, sourceLabel = 'Pasted 
     .filter((b) => b.length > 0)
     .slice(0, 15);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
   return blocks.map((block, idx) => {
     const subjectMatch = block.match(/^Subject:\s*(.+)$/im);

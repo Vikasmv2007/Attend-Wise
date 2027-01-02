@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voqalize setup guide</title>
+<meta name="claude:search" content="An interactive guide to setting up Voqalize voice agents three ways: no code from a website address, by hand with a terminal and the console, or from an IDE through the Voqalize MCP server. Pick a path, tick off steps, copy code, step through one call from page to brain, and look up errors. White page with emerald and pale pink blocks and a drawn tin-can telephone.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#04140d);--ink:light-dark(#111,#eaf6ef);--soft:light-dark(#555,#a9c4b6);--em:#00a86b;--emd:light-dark(#00804f,#3fd39a);--pink:light-dark(#ffd6e0,#4a2530);--pinkink:light-dark(#111,#ffe3ea);--line:light-dark(#111,#2b5a45);--panel:light-dark(#f6f6f4,#0b2219);--code:light-dark(#111,#020c08)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{line-height:1.05;margin:0;font-weight:800}
+h1{font-size:clamp(34px,5.4vw,52px);letter-spacing:-.02em}
+h2{font-size:clamp(28px,3.6vw,40px);letter-spacing:-.015em;margin-bottom:10px}
+h3{font-size:20px}
+p{margin:0 0 12px;max-width:68ch}
+a{color:var(--emd)}
+code{font:14px/1.5 "IBM Plex Mono",monospace;overflow-wrap:anywhere}
+p code,li code,td code{background:var(--panel);padding:1px 5px;border-radius:4px}
+pre code{background:none!important;padding:0!important;border-radius:0}
+pre,.scroll{overflow-x:auto}
+.scroll a{flex:none}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--em);outline-offset:2px}
+
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:2px solid var(--line)}
+nav .scroll{display:flex;gap:6px;max-width:1240px;margin:0 auto;padding:8px max(5vw,16px);white-space:nowrap}
+nav a{padding:10px 12px;border-radius:999px;text-decoration:none;color:var(--ink);font-weight:500;font-size:15px}
+nav a:hover{background:var(--pink);color:var(--pinkink)}
+@media(max-width:900px){nav{position:static}}
+
+.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center}
+.hero p.lead{font-size:19px;color:var(--soft);margin-top:14px}
+.cans{background:var(--pink);color:var(--pinkink);border-radius:22px;padding:12px 16px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
+.cans svg{flex:1 1 100%}
+.cans svg{width:100%;height:auto;display:block}
+.cans button{flex:none;background:var(--bg);border:2px solid var(--line);border-radius:999px;padding:10px 16px;min-height:44px;font-weight:700}
+.said{flex:1 1 200px;margin:0;font-weight:500;font-size:15px;min-height:2.9em}
+@media(max-width:780px){.hero{grid-template-columns:minmax(0,1fr)}}
+
+.pick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:22px 0 0}
+.pick button{display:flex;flex-direction:column;justify-content:flex-start;text-align:left;background:var(--bg);border:2px solid var(--line);border-radius:16px;padding:16px 18px;min-height:44px}
+.pick button b{display:block;font-size:19px;margin-bottom:4px}
+.pick button span{color:var(--soft);font-size:15px}
+.pick button[aria-pressed=true]{background:var(--em);border-color:var(--em);color:#fff}
+.pick button[aria-pressed=true] span{color:#e6fff4}
+@media(max-width:700px){.pick{grid-template-columns:minmax(0,1fr)}}
+
+.path{background:var(--panel)}
+.phead{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between;margin-bottom:18px}
+.meter{flex:1 1 220px;max-width:360px}
+.meter div{height:12px;background:var(--bg);border:2px solid var(--line);border-radius:99px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--em);transition:width .3s}
+.meter small{display:block;margin-top:6px;color:var(--soft);font-size:14px}
+.need{color:var(--soft);margin-bottom:18px}
+ol.steps{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+ol.steps li{background:var(--bg);border:2px solid var(--line);border-radius:16px;padding:16px 18px;display:grid;grid-template-columns:44px minmax(0,1fr);gap:4px 14px}
+ol.steps li.done{border-color:var(--em)}
+ol.steps li.done h3{text-decoration:line-through;text-decoration-color:var(--em);text-decoration-thickness:3px}
+.tick{width:44px;height:44px;border-radius:12px;border:2px solid var(--line);background:var(--bg);display:grid;place-items:center;font-weight:800;font-size:17px}
+li.done .tick{background:var(--em);border-color:var(--em);color:#fff}
+.tick svg{width:22px;height:22px}
+.sbody{grid-column:2}
+.sbody h3{padding-top:9px;margin-bottom:8px}
+.sbody p{color:var(--soft)}
+.sbody p:last-child{margin-bottom:0}
+.cb{margin:10px 0 12px;background:var(--code);border-radius:12px;overflow:hidden}
+.cb pre{color:#d9f5e6;padding:4px 18px 16px;margin:0}
+.cb pre code{font-size:13.5px;white-space:pre}
+.cb button{display:block;margin:8px 8px 0 auto;background:#1d3a2c;color:#fff;border:0;border-radius:8px;padding:8px 14px;min-height:40px;font-size:14px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.tabs button{border:2px solid var(--line);background:var(--bg);border-radius:999px;padding:8px 14px;min-height:44px;font-weight:500}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+table{border-collapse:collapse;width:100%;margin:10px 0}
+th,td{text-align:left;padding:10px 12px;border-bottom:1.5px solid var(--line);vertical-align:top}
+th{font-weight:700}
+.reset{background:none;border:0;color:var(--soft);text-decoration:underline;padding:10px 0;min-height:44px}
+
+.call{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.lanes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.lane{border:2px solid var(--line);border-radius:16px;padding:14px;min-height:96px;transition:background .25s,color .25s}
+.lane b{display:block;font-size:17px}
+.lane small{color:var(--soft);font-size:14px}
+.lane.on{background:var(--em);border-color:var(--em);color:#fff}
+.lane.on small{color:#e6fff4}
+.lane.to{background:var(--pink);color:var(--pinkink)}
+.lane.to small{color:var(--pinkink)}
+.stepbox{background:var(--pink);color:var(--pinkink);border-radius:16px;padding:18px 20px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center}
+.stepbox p{margin:0;max-width:none}
+.stepbox .n{font-weight:800;font-size:15px;margin-bottom:4px}
+.ctrl{display:flex;gap:8px}
+.ctrl button{min-width:44px;min-height:44px;border-radius:12px;border:2px solid var(--pinkink);background:transparent;color:var(--pinkink);font-weight:700;padding:0 14px}
+.dots{display:flex;gap:6px;flex-wrap:wrap}
+.dots button{width:14px;height:14px;padding:0;border-radius:50%;border:2px solid var(--line);background:var(--bg);min-height:0}
+.dots button[aria-current=true]{background:var(--em);border-color:var(--em)}
+@media(max-width:640px){.lanes{grid-template-columns:repeat(2,minmax(0,1fr))}.stepbox{grid-template-columns:minmax(0,1fr)}}
+
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,3vw,40px)}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.quiz{border:2px solid var(--line);border-radius:16px;padding:18px}
+.quiz .opts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.quiz .opts button{border:2px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 14px;min-height:44px;text-align:left}
+.quiz .opts button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.ans{background:var(--pink);color:var(--pinkink);border-radius:12px;padding:14px 16px;min-height:3em}
+.ans b{font-size:18px}
+
+.duty{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
+.duty>div{border-radius:16px;padding:18px 20px}
+.duty .v{background:var(--em);color:#fff}
+.duty .y{background:var(--pink);color:var(--pinkink)}
+.duty ul{margin:8px 0 0;padding-left:20px}
+.duty li{margin-bottom:6px}
+@media(max-width:700px){.duty{grid-template-columns:minmax(0,1fr)}}
+
+.err input{width:100%;font:inherit;font-size:16px;padding:12px 14px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);min-height:44px}
+.errs{display:grid;gap:10px;margin-top:12px}
+.errs details{border:2px solid var(--line);border-radius:14px;padding:4px 16px}
+.errs summary{cursor:pointer;padding:12px 0;font-weight:700;min-height:44px;list-style-position:outside}
+.errs summary code{background:none;padding:0;font-weight:500}
+.errs details p{color:var(--soft)}
+
+footer{border-top:2px solid var(--line);color:var(--soft);font-size:15px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#start">Pick a path</a><a href="#steps">Steps</a><a href="#one-call">One call</a><a href="#keys">Keys and your page</a><a href="#brain">The brain's job</a><a href="#errors">When it won't start</a><a href="#going-live">Going live</a>
+</div></nav>
+
+<header class="band" id="start"><div class="wrap">
+<div class="hero">
+<div>
+<h1>Give your app a voice with Voqalize</h1>
+<p class="lead">Voqalize handles the talking: listening, deciding when someone has finished, the voice, interruptions. The brain decides what to say. You can let Voqalize run it, or write your own in Python. Pick the setup that matches what you have.</p>
+<div class="pick" role="group" aria-label="Choose a setup path">
+<button id="p-nocode" data-path="nocode"><b>No code</b><span>I have a website and a browser</span></button>
+<button id="p-hand" data-path="hand"><b>By hand</b><span>Terminal and any text editor, no IDE</span></button>
+<button id="p-ide" data-path="ide"><b>With an IDE</b><span>Claude Code, Cursor, Codex or VS Code</span></button>
+</div>
+</div>
+<figure class="cans" style="margin:0">
+<svg viewBox="0 0 560 360" role="img" aria-label="Two tin cans joined by a string: the left can is your page, the right can is your brain, and the string between them is Voqalize">
+<defs>
+<linearGradient id="tin" x1="0" x2="1"><stop offset="0" stop-color="#c9d3cf"/><stop offset=".45" stop-color="#f4f7f6"/><stop offset="1" stop-color="#9aa6a1"/></linearGradient>
+<linearGradient id="tin2" x1="0" x2="1"><stop offset="0" stop-color="#0d8f5c"/><stop offset=".45" stop-color="#22c784"/><stop offset="1" stop-color="#067049"/></linearGradient>
+</defs>
+<ellipse cx="120" cy="300" rx="78" ry="14" fill="#000" opacity=".12"/>
+<ellipse cx="440" cy="300" rx="78" ry="14" fill="#000" opacity=".12"/>
+<path id="str" d="M168 168 C 260 250, 300 250, 392 168" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+<g>
+<path d="M62 120 L62 280 A58 16 0 0 0 178 280 L178 120 Z" fill="url(#tin)"/>
+<path d="M62 150 h116 M62 250 h116" stroke="#7f8b86" stroke-width="2" opacity=".6"/>
+<rect x="62" y="170" width="116" height="62" fill="#fff"/>
+<text x="120" y="198" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-weight="800" font-size="19" fill="#111">your page</text>
+<text x="120" y="220" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12" fill="#444">mic + speaker</text>
+<ellipse cx="120" cy="120" rx="58" ry="16" fill="#e3e9e6" stroke="#7f8b86" stroke-width="2"/>
+<ellipse cx="120" cy="120" rx="44" ry="11" fill="#b9c4bf"/>
+</g>
+<g>
+<path d="M382 120 L382 280 A58 16 0 0 0 498 280 L498 120 Z" fill="url(#tin2)"/>
+<path d="M382 150 h116 M382 250 h116" stroke="#045c3b" stroke-width="2" opacity=".6"/>
+<rect x="382" y="170" width="116" height="62" fill="#fff"/>
+<text x="440" y="198" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-weight="800" font-size="19" fill="#111">the brain</text>
+<text x="440" y="220" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="#444">text in/out</text>
+<ellipse cx="440" cy="120" rx="58" ry="16" fill="#38d494" stroke="#045c3b" stroke-width="2"/>
+<ellipse cx="440" cy="120" rx="44" ry="11" fill="#0b7d52"/>
+</g>
+<text x="280" y="262" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-weight="700" font-size="17" fill="currentColor">Voqalize is the string</text>
+<circle id="bead" r="9" fill="#00a86b" stroke="#111" stroke-width="2" opacity="0"/>
+</svg>
+<p class="said" id="said" aria-live="polite">Your code never touches audio. The brain only sees text.</p>
+<button id="pull">Pull the string</button>
+</figure>
+</div>
+</div></header>
+
+<section class="band path" id="steps" aria-live="polite"><div class="wrap">
+<div class="phead">
+<div><h2 id="ptitle"></h2><p class="need" id="pneed" style="margin:0"></p></div>
+<div class="meter"><div><i id="bar"></i></div><small id="count"></small></div>
+</div>
+<ol class="steps" id="list"></ol>
+<button class="reset" id="reset">Untick every step on this path</button>
+</div></section>
+
+<section class="band" id="one-call"><div class="wrap">
+<h2>Follow one call, start to finish</h2>
+<p>A session is one conversation, from connect to hang-up. Step through it to see which part does what. If Voqalize runs your brain, the right-hand box is theirs, not yours.</p>
+<div class="call">
+<div class="lanes" id="lanes">
+<div class="lane" data-k="page"><b>Your page</b><small>@voqalize/client-transport</small></div>
+<div class="lane" data-k="server"><b>Your server</b><small>one route, holds the sk_ key</small></div>
+<div class="lane" data-k="vq"><b>Voqalize</b><small>speech, turns, voice</small></div>
+<div class="lane" data-k="brain"><b>The brain</b><small>your model, prompt, tools</small></div>
+</div>
+<div class="stepbox">
+<div><div class="n" id="cn"></div><p id="ct"></p></div>
+<div class="ctrl"><button id="cprev" aria-label="Previous step">Back</button><button id="cnext" aria-label="Next step">Next</button></div>
+</div>
+<div class="dots" id="dots" role="group" aria-label="Jump to a step"></div>
+</div>
+</div></section>
+
+<section class="band path" id="keys"><div class="wrap">
+<h2>Keys, and putting it on your page</h2>
+<p>Each key belongs to one agent and never expires until you revoke it. There are two kinds, and the only question is where the key will live.</p>
+<div class="two">
+<div class="quiz">
+<h3>Where will this key live?</h3>
+<div class="opts" role="group" aria-label="Where the key will live">
+<button data-q="server">On my backend</button>
+<button data-q="brain">In my brain process</button>
+<button data-q="public">In a public web page</button>
+<button data-q="mobile">In an Android or Flutter app</button>
+</div>
+<div class="ans" id="ans" aria-live="polite">Pick one.</div>
+</div>
+<div>
+<h3>The rules</h3>
+<p><code>sk_live_</code> secret keys stay on your server or in your brain. One works for both <code>sessions.connect</code> and the brain's Cortex connection. You see it once, when it's created; a lost one is replaced, never recovered.</p>
+<p><code>pk_live_</code> publishable keys may sit in page source. They're locked to the origins you list, for example <code>http://localhost:5173</code> and <code>https://*.yoursite.com</code>. Any other origin gets <code>403 origin_not_allowed</code>. A wildcard doesn't cover the bare domain, so list <code>https://yoursite.com</code> separately.</p>
+<p>Move to an <code>sk_</code> key on your server once anything decides who may talk, such as a login or a plan.</p>
+</div>
+</div>
+<h3 style="margin-top:28px">Connect the page</h3>
+<p>Install <code>@pipecat-ai/client-js</code> and <code>@voqalize/client-transport</code>. Your page gets connect details, from your own server route or straight from <code>sessions.connect</code> with a <code>pk_</code> key. It hands them to the client unchanged.</p>
+<div class="cb" data-code="connect"></div>
+<p>Keep the <code>withRealHeaders</code> line. The transport needs a real <code>Headers</code> object, and without one the connection fails with a <code>TypeError</code> that never mentions headers. For the same reason, call <code>connect</code> yourself, not <code>startBotAndConnect</code>.</p>
+</div></section>
+
+<section class="band" id="brain"><div class="wrap">
+<h2>What Voqalize does, and what your brain owes the call</h2>
+<p>Only for a self-hosted brain. Voqalize already does the left column on every call. Building any of it again in your brain fights the built-in version.</p>
+<div class="duty">
+<div class="v"><h3>Already done for you</h3><ul>
+<li>Hearing the user and deciding when their turn is over</li>
+<li>Saying a short line like "Let me check." while your brain works</li>
+<li>Saying once that it's taking longer, if a turn goes 15 seconds with no audio (change this with <code>late</code> in the config)</li>
+<li>Speaking your text as it streams, so the user hears your first sentence while you write the rest</li>
+<li>Stopping the audio when the user talks over it, and telling your brain what they actually heard</li>
+<li>Session events, logs and recordings (when recording is on)</li>
+</ul></div>
+<div class="y"><h3>Your brain's side</h3><ul>
+<li>Greet at once with a fixed line or a template. A model call here is silence.</li>
+<li>Say something every turn, and speak whenever it takes an action.</li>
+<li>Tools return within 20 ms; slow work runs in its own task.</li>
+<li>Keep history as what the user heard, not what you generated.</li>
+<li>A turn can be cancelled and asked again, so make side effects safe to repeat.</li>
+<li>Open with substance, not "Sure!" or "Great question". Voqalize already said its short line.</li>
+</ul></div>
+</div>
+</div></section>
+
+<section class="band path" id="errors"><div class="wrap err">
+<h2>When it won't start</h2>
+<p>Type the error code or what you're seeing.</p>
+<label for="q" style="display:block;font-weight:700;margin-bottom:6px">Search problems</label>
+<input id="q" type="search" placeholder="for example 409, origin, TypeError" autocomplete="off">
+<div class="errs" id="errs"></div>
+</div></section>
+
+<section class="band" id="going-live"><div class="wrap">
+<h2>Going live</h2>
+<div class="two">
+<div>
+<h3>Where the brain runs</h3>
+<p>It can stay on Cortex: the brain dials out, so a laptop or a server behind a firewall works with nothing to change. Wherever your backend can take an inbound connection, expose one <code>wss://</code> route instead and point the agent at it.</p>
+<div class="cb" data-code="brainurl"></div>
+<p>Turn on <code>redial</code> only if a new brain instance can pick up the conversation's state. Otherwise a redeploy ends live calls.</p>
+</div>
+<div>
+<h3>Before you share the link</h3>
+<p>Add your production origin to the <code>pk_</code> key. <code>update_api_key_origins</code> replaces the whole list, so send back every origin you want to keep.</p>
+<p>To rotate a key, create the new one, redeploy with it, then revoke the old one. Both work in between, so nothing goes down. Revoking is immediate and can't be undone.</p>
+<p>Recording: <code>record: false</code> always works. <code>record: true</code> needs an <code>sk_</code> key on your server and the user's consent.</p>
+<p>Check a finished call with <code>list_sessions</code>, <code>get_call_record</code> and <code>get_session_logs</code>.</p>
+</div>
+</div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<p>Written from <a href="https://docs.voqalize.com/">docs.voqalize.com</a>, checked 29 December 2026, for <code>voqalize-agent-sdk</code> 0.18.0. Releases before 1.0 can change the brain API, so check the quickstart if a step stops matching. Prices and credit amounts are from voqalize.com/getting-started and may change.</p>
+</div></footer>
+
+<script>
+{
+const C={
+snippet:`<script async src="https://cdn.voqalize.com/sites/site.js" data-key="pk_live_…"><\/script>`,
+pip:`pip install voqalize-agent-sdk==0.18.0`,
+brain:`import asyncio
+import os
+
+from voqalize.sdk import Brain, SpeechChunk, SpeechEnd, SpeechStart, serve
+
+
+class Concierge(Brain):
+    async def greet(self, session):
+        return "Hi, I'm your first Voqalize agent. Say something and I'll repeat it."
+
+    async def on_user_message(self, session, msg):
+        yield SpeechStart()
+        yield SpeechChunk("You said: " + msg.text)
+        yield SpeechEnd()
+
+
+async def main():
+    await serve(
+        Concierge,
+        version="0.1.0",
+        cortex_url=os.environ["VOQALIZE_CORTEX_URL"],
+        api_key=os.environ["VOQALIZE_AGENT_SECRET"],
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())`,
+run:`export VOQALIZE_AGENT_SECRET=sk_...   # the secret key
+export VOQALIZE_CORTEX_URL=...        # the Cortex URL, exactly as shown
+python brain.py`,
+model:`pip install "voqalize-agent-sdk[gemini]==0.18.0"   # or [openai], [litellm]`,
+claude:`claude mcp add --transport http voqalize https://app.voqalize.com/mcp/`,
+cursor:`// .cursor/mcp.json in your repository
+{"mcpServers": {"voqalize": {"url": "https://app.voqalize.com/mcp/"}}}`,
+codex:`codex mcp add voqalize --url https://app.voqalize.com/mcp/
+codex mcp login voqalize`,
+vscode:`// .vscode/mcp.json
+{"servers": {"voqalize": {"type": "http", "url": "https://app.voqalize.com/mcp/"}}}`,
+prompt:`Build a Voqalize voice agent from this codebase. Use the voqalize MCP server:
+call whoami and list_organizations, use the organization "<your org>", then call
+start_build_from_code with the name "Support" and follow the steps it returns,
+in order.`,
+stage:`/plugin marketplace add voqalize/voqalize#prod
+/plugin install voqalize@voqalize`,
+connect:`import { PipecatClient } from "@pipecat-ai/client-js";
+import { createVoqalizeTransport } from "@voqalize/client-transport";
+
+const client = new PipecatClient({
+  transport: createVoqalizeTransport(),
+  enableMic: true,
+});
+
+const withRealHeaders = (p) => ({
+  ...p,
+  webrtc_request_params: {
+    ...p.webrtc_request_params,
+    headers: new Headers(p.webrtc_request_params.headers),
+  },
+});
+
+// From your own server route (sk_), or straight to sessions.connect with a pk_ key.
+const params = await fetch("/api/voice/start", {
+  method: "POST",
+  credentials: "include",
+}).then((r) => r.json());
+
+await client.connect(withRealHeaders(params));`,
+brainurl:`update_agent(organization="your-org", agent_id="06a2…", brain_url="wss://brain.example.com")`
+};
+
+const P={
+nocode:{t:"No code: from your website's address",need:"You need: a website and a Google or email sign-in. Voqalize runs the brain for you (a hosted agent).",s:[
+["Sign up in the Console","Go to app.voqalize.com and sign in with Google or email. New accounts get $20 of free credits, about 300 conversation minutes, which last 6 months. You don't need a card until you choose a plan."],
+["Paste your website's address","Voqalize names a project after your site and starts a Quick study: it reads your home page and up to 10 key pages, in about 5 minutes. You don't upload or write anything. If your site blocks bots, the docs explain how to let the study in."],
+["Answer three short questions","What should it do for visitors? Which languages? Which character should they see? Every question has a default, so you can skip any of them. Your goal picks a template, such as a shopping assistant, booking desk, support desk or onboarding guide."],
+["Try it before anyone else sees it","Talk to it in the Console's Playground, on your real site through the Voqalize Preview browser extension, or send a colleague a share link. Your visitors see nothing yet."],
+["Go live as a hosted agent","Hosted is already picked: Voqalize runs the model, prompt and knowledge. It costs 6 credits a minute, model included. Optionally run a Full study of the whole site, either free in your own coding tool or on Voqalize's cloud. Each study makes a new version that waits for your review."],
+["Paste one line on your site","Put this just before </body> on every page where the agent should appear. The key only works on your own web addresses, so it's fine in page source. If your site sets a Content-Security-Policy, allow Voqalize's sources first.","snippet"],
+["Fix answers without a new study","Add Notes in the Console to correct or add to what it knows. They apply from the next conversation."]
+]},
+hand:{t:"By hand: a terminal and any text editor",need:"You need: Python 3.12 or newer and a Google account. You write the brain, a small Python file. No IDE or AI assistant needed.",s:[
+["Install the SDK","Pin the version. Releases before 1.0 can change the brain API, and the old 0.0.x releases on PyPI won't work with these steps.","pip"],
+["Write brain.py","This brain just repeats what it hears, which is enough to prove the whole pipe works. greet gives the first line of every session. on_user_message gets each finished turn as text and yields one piece of speech: a start, the words, an end.","brain"],
+["Create the agent in the Console","Sign in at app.voqalize.com and create an agent. On its Overview, set it to connect through Cortex. On the Connect tab, create its secret key. Copy the sk_ key and the Cortex URL; the key is shown once."],
+["Run the brain","Leave it running. While it runs, it's connected and waiting for calls. It connects out to Voqalize, so you don't need a tunnel or a public URL.","run"],
+["Talk to it","Open the agent's Playground in the Console, start a session, allow the microphone and say something. You'll hear the greeting, then \"You said\" and your own words. If the session won't start, check brain.py is still running and the Cortex URL is copied exactly."],
+["Swap the echo for a real model","Install the extra for your provider, then subclass GeminiBrain, OpenAIBrain or LiteLLMBrain in place of Brain. GeminiBrain defaults to gemini-3.5-flash. OpenAIBrain has no default model, so always pass one. The docs' brain constructors page lists every argument.","model"]
+]},
+ide:{t:"With an IDE: let your coding assistant build it",need:"You need: Claude Code, Cursor, Codex, VS Code or another MCP client, opened in your app's repository.",s:[
+["Add the Voqalize MCP server","The server is hosted, so there's nothing to install. Pick your tool:","mcp"],
+["Sign in once","The first time it's used, your tool opens a browser for you to sign in to Voqalize and approve the tool. There's no API key to paste. You can see and revoke approved tools on the Console's Security page."],
+["Give it one prompt","Put in your organization's name. In the Console, naming a new agent opens \"Build it from your code\", which shows this same prompt with the agent's ID filled in.","prompt"],
+["Choose hosted or self-hosted","Your assistant reads your routes, components, forms and APIs, tells you what it found, and asks which kind you want. You can build the other kind later.","table"],
+["Let it build, then call it on localhost","For self-hosted, it writes a brain whose tools call your APIs, runs it over Cortex with no tunnel, wires your page and has you make a test call. get_agent shows stage verified once a call reaches the brain and ends cleanly. If a call fails, it reads the session back to find out why."],
+["Optional: Stage skills","Stage lets the agent act on the page while it speaks: show something, press a button, open a page, fill a form. In Claude Code, the Voqalize plugin adds skills for setting it up and debugging it.","stage"]
+]}
+};
+
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const code=k=>`<div class="cb"><button data-copy="${k}">Copy</button><pre><code>${esc(C[k])}</code></pre></div>`;
+const extra={
+mcp:()=>`<div class="tabs" role="group" aria-label="Your coding tool">${[["claude","Claude Code"],["cursor","Cursor"],["codex","Codex"],["vscode","VS Code"]].map(([k,n],i)=>`<button data-mcp="${k}" aria-pressed="${i==0}">${n}</button>`).join('')}</div><div id="mcpcode">${code("claude")}</div>`,
+table:()=>`<div class="scroll"><table><thead><tr><th></th><th>Hosted</th><th>Self-hosted</th></tr></thead><tbody>
+<tr><th>Runs the brain</th><td>Voqalize, from knowledge your assistant uploads</td><td>Your server, your own model</td></tr>
+<tr><th>Can reach</th><td>What your public pages show and do</td><td>Your private data, APIs and database</td></tr>
+<tr><th>Fits</th><td>A public website</td><td>An app behind a sign-in</td></tr>
+<tr><th>Price</th><td>6 credits a minute</td><td>4 credits a minute, plus your model bill</td></tr></tbody></table></div>`
+};
+
+let st={};try{st=JSON.parse(localStorage.getItem("vq-guide")||"{}")}catch(e){}
+const save=()=>{try{localStorage.setItem("vq-guide",JSON.stringify(st))}catch(e){}};
+const check=`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+let cur="nocode";
+const $=i=>document.getElementById(i);
+
+function render(){
+const p=P[cur],done=st[cur]||[];
+document.querySelectorAll(".pick button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.path==cur));
+$("ptitle").textContent=p.t;$("pneed").textContent=p.need;
+$("list").innerHTML=p.s.map(([h,t,x],i)=>{const d=done.includes(i);return `<li class="${d?"done":""}"><button class="tick" data-i="${i}" aria-pressed="${d}" aria-label="Mark step ${i+1} done">${d?check:i+1}</button><div class="sbody"><h3>${esc(h)}</h3><p>${esc(t)}</p>${x?(extra[x]?extra[x]():code(x)):""}</div></li>`}).join('');
+const n=done.length,tot=p.s.length;
+$("bar").style.width=(n/tot*100)+"%";
+$("count").textContent=n==tot?"All done. Go and talk to it.":`${n} of ${tot} steps done`;
+}
+function go(k,scroll){if(!P[k])return;cur=k;render();if(scroll)$("steps").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})}
+
+document.addEventListener("click",e=>{
+const b=e.target.closest("button");if(!b)return;
+if(b.dataset.path){location.hash=b.dataset.path==="nocode"?"no-code":b.dataset.path==="hand"?"by-hand":"with-ide";}
+else if(b.dataset.i!=null){const i=+b.dataset.i,d=st[cur]||(st[cur]=[]);const at=d.indexOf(i);at<0?d.push(i):d.splice(at,1);save();render();}
+else if(b.dataset.copy){navigator.clipboard.writeText(C[b.dataset.copy]).then(()=>{b.textContent="Copied";setTimeout(()=>b.textContent="Copy",1500)},()=>{b.textContent="Select and copy";});}
+else if(b.dataset.mcp){b.parentNode.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x==b));$("mcpcode").innerHTML=code(b.dataset.mcp);}
+else if(b.dataset.q){document.querySelectorAll("[data-q]").forEach(x=>x.setAttribute("aria-pressed",x==b));$("ans").innerHTML=A[b.dataset.q];}
+});
+$("reset").onclick=()=>{st[cur]=[];save();render();};
+
+const H={"no-code":"nocode","by-hand":"hand","with-ide":"ide"};
+const route=s=>{const k=H[location.hash.slice(1)];if(k)go(k,s)};
+addEventListener("hashchange",()=>route(true));
+render();route(false);
+
+document.querySelectorAll("[data-code]").forEach(d=>d.outerHTML=code(d.dataset.code));
+
+const A={
+server:"<b>A secret key (sk_)</b><br>Your route calls sessions.connect with it and passes the response back to the page unchanged. Put the signed-in user's ID in init so the brain knows who it's talking to.",
+brain:"<b>A secret key (sk_)</b><br>The same kind as your server's. One key can do both jobs, but a second key lets you rotate one without touching the other.",
+public:"<b>A publishable key (pk_)</b><br>Lock it to your origins, including localhost while you develop. It can start sessions for its one agent and do nothing else.",
+mobile:"<b>No key in the app</b><br>Apps send no Origin header, so a pk_ key can't work. The app asks your backend, and your backend calls sessions.connect with an sk_ key. iOS isn't supported yet."
+};
+
+const CALL=[
+[["page","server"],"Your page asks your server to start a session, using whatever sign-in your app already has. A public page can skip this step and call Voqalize directly with a pk_ key."],
+[["server","vq"],"Your server calls sessions.connect with the sk_ key. It names the agent and can include config (voice, language, recording) and init (anything the brain should know about this user)."],
+[["vq","page"],"Voqalize returns connect details: one machine picked for this session and a token that expires in minutes. Your server passes them to the page unchanged."],
+[["page","vq"],"The page calls client.connect. From here, audio goes directly between the browser and that Voqalize machine."],
+[["vq","brain"],"Voqalize opens a WebSocket to the brain and sends SessionStart with init. The brain's greet returns the first line straight away."],
+[["page","vq"],"The user speaks. Voqalize works out when they've finished and says a short line like \"Let me check.\" while the brain thinks."],
+[["vq","brain"],"The brain gets the finished turn as text and streams back SpeechStart, chunks of text, then SpeechEnd. It can also send actions to the page."],
+[["vq","page"],"The user hears the first sentence while the rest is still being written. If they interrupt, Voqalize stops the audio and tells the brain what they actually heard."],
+[["page","brain"],"A click or form on the page reaches the brain as an app event. It doesn't count as a turn, so the agent won't talk over someone who just clicked. The session ends on hang-up, when the brain calls session.end(), or after one hour."]
+];
+let ci=0;
+const dots=$("dots");dots.innerHTML=CALL.map((_,i)=>`<button aria-label="Step ${i+1}"></button>`).join('');
+function show(){const [[a,b],t]=CALL[ci];
+document.querySelectorAll(".lane").forEach(l=>{l.classList.toggle("on",l.dataset.k==a);l.classList.toggle("to",l.dataset.k==b)});
+$("cn").textContent=`Step ${ci+1} of ${CALL.length}`;$("ct").textContent=t;
+[...dots.children].forEach((d,i)=>d.setAttribute("aria-current",i==ci));
+$("cprev").disabled=ci==0;$("cnext").textContent=ci==CALL.length-1?"Again":"Next";}
+$("cprev").onclick=()=>{if(ci>0){ci--;show()}};
+$("cnext").onclick=()=>{ci=ci==CALL.length-1?0:ci+1;show()};
+dots.onclick=e=>{const i=[...dots.children].indexOf(e.target);if(i>=0){ci=i;show()}};
+show();
+
+const E=[
+["409 agent_not_configured","The agent has no way to reach a brain yet: a draft, or a self-hosted agent with no Cortex credentials and no brain_url. Create its secret key with Cortex on (Console Overview, then the Connect tab), or set brain_url."],
+["403 origin_not_allowed","A pk_ key was used from an origin that isn't on its list, or from somewhere with no Origin header at all, such as a server or an app. Add the exact origin, port included, for example http://localhost:5173."],
+["400 invalid_config","A voice or language Voqalize doesn't offer. Check the catalog in the docs. Set the language for both speech recognition and the voice, or the connection is refused when client.connect runs."],
+["400 recording_not_permitted","record: true was sent with a pk_ key. Recording can only be turned on from your server with an sk_ key."],
+["Playground session won't start","Check that brain.py is still running and that VOQALIZE_CORTEX_URL is exactly the Cortex URL you were given. An agent whose brain isn't connected can't start a session at all."],
+["TypeError when the page connects","The connect details were passed as plain JSON. Wrap them with withRealHeaders before client.connect, as in the connect code above."],
+["422 with a field name","The sessions.connect body is strict: any key it doesn't know is refused and named in the error. Remove or rename that field."],
+["Agent talks over the user, or answers twice","Usually your own voice detection or end-of-turn timer fighting Voqalize's. Remove it; Voqalize already decides when a turn ends."],
+["Long silence before the first word","Usually a model call in greet, or a brain that waits for the whole reply before sending it. Greet with a fixed line and stream your SpeechChunks as they're generated."],
+["Older pip install, imports fail","The 0.0.x releases on PyPI use an older, incompatible API. Install voqalize-agent-sdk==0.18.0."]
+];
+function errs(){const q=$("q").value.trim().toLowerCase();
+const m=E.filter(([h,t])=>!q||(h+" "+t).toLowerCase().includes(q));
+$("errs").innerHTML=m.length?m.map(([h,t])=>`<details${q&&m.length<3?" open":""}><summary>${esc(h)}</summary><p>${esc(t)}</p></details>`).join(''):`<p>Nothing here matches. The docs' Troubleshooting and Error codes pages list every one. If you ask Voqalize for help, include the error's correlation_id.</p>`;}
+$("q").addEventListener("input",errs);errs();
+
+const LINES=["Your code never touches audio. The brain only sees text.","The user speaks. Voqalize turns it into text and sends it to the brain.","The brain writes back. Voqalize speaks it before the brain has finished.","They interrupt? Voqalize stops talking and tells the brain what they heard."];
+let li=0,anim;const bead=$("bead"),path=$("str"),len=path.getTotalLength();
+$("pull").onclick=()=>{li=(li+1)%LINES.length;$("said").textContent=LINES[li];
+if(matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+cancelAnimationFrame(anim);const back=li%2==0,t0=performance.now();bead.setAttribute("opacity","1");
+const tick=t=>{const k=Math.min((t-t0)/900,1),pt=path.getPointAtLength((back?1-k:k)*len);bead.setAttribute("cx",pt.x);bead.setAttribute("cy",pt.y);
+if(k<1)anim=requestAnimationFrame(tick);else bead.setAttribute("opacity","0")};anim=requestAnimationFrame(tick);};
+}
+</script>
+</body>
+</html>
