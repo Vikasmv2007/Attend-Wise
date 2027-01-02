@@ -85,6 +85,16 @@ apiRouter.post('/auth/demo', demoSessionRateLimiter, (_req, res) => {
   res.status(200).json(session);
 });
 
+// The hosted-site key is intentionally publishable (pk_live_), origin-scoped by Voqalize.
+// This route must remain public: the hosted widget may appear before login.
+apiRouter.get('/voice/hosted-config', (_req: AuthRequest, res: Response) => {
+  const key = (process.env.VOQALIZE_HOSTED_PUBLIC_KEY || '').trim();
+  if (!/^pk_live_[A-Za-z0-9_-]+$/.test(key)) {
+    return res.json({ configured: false });
+  }
+  res.json({ configured: true, key });
+});
+
 apiRouter.use(requireAuth);
 
 function parseId(raw: string | string[]): number | null {

@@ -1,30 +1,40 @@
-# Voqalize Self-Hosted Brain for AttendWise
+# Voqalize Hosted Voice for AttendWise
 
-AttendWise's browser voice panel and secure `/api/voice/start` server route are already wired up.
+AttendWise uses the **Voqalize Hosted** website agent. It does not require a
+`GEMINI_API_KEY`, a separate Python brain, or a server-side secret for the
+hosted voice widget.
 
-## 1. Create the agent in Voqalize Console
-1. Sign in at `https://app.voqalize.com` and create an agent.
-2. On **Overview**, set it to connect through **Cortex**.
-3. On the **Connect** tab, create a secret key (`sk_live_...`). Copy:
-   - **Agent ID** (`VOQALIZE_AGENT_ID`)
-   - **Secret key** (`VOQALIZE_AGENT_SECRET`) — shown only once
-   - **Cortex URL** (`VOQALIZE_CORTEX_URL`)
+## Activate the hosted agent
 
-## 2. Add secrets to AttendWise
-Set these server-side environment variables (never with a `VITE_` prefix):
-- `VOQALIZE_AGENT_ID`
-- `VOQALIZE_AGENT_SECRET`
-- `VOQALIZE_CORTEX_URL` (optional for the Node server, required for `brain.py`)
+1. Sign in to https://app.voqalize.com and create a **Hosted** agent for
+   `https://attendwise-tau.vercel.app`. A hosted agent requires a selected
+   character and has an associated publishable `pk_live_...` site key.
+2. Voqalize automatically publishes a starter knowledge version. Review and
+   teach the agent as needed via its Hosted workflow.
+3. In Vercel, open the **attendwise** project, add
+   `VOQALIZE_HOSTED_PUBLIC_KEY=pk_live_...` as a **Production** environment
+   variable, and redeploy the production project.
+4. Open https://attendwise-tau.vercel.app. Voqalize's official
+   `https://cdn.voqalize.com/sites/site.js` creates the voice button.
+   Allow microphone access and start a call.
 
-## 3. Run the Python brain (Python 3.12+)
-Because the app server runs Node.js, run this Python brain locally or on your server while testing calls:
+AttendWise exposes a public `GET /api/voice/hosted-config` endpoint returning
+only the **publishable** key. The script is loaded only when that key is set,
+so the site remains usable when the hosted agent is not yet activated.
 
-```bash
-pip install -r voqalize/requirements.txt
-export GEMINI_API_KEY="your-gemini-key"
-export VOQALIZE_AGENT_SECRET="sk_live_..."
-export VOQALIZE_CORTEX_URL="wss://..."
-python voqalize/brain.py
-```
+## Important scope
 
-Leave `brain.py` running, click the **Voice** button in AttendWise's header, and press **Start Voice Call**.
+The Hosted agent is Voqalize-operated and can answer from its published
+website knowledge. It **does not automatically gain access to a signed-in
+student's private attendance records, timetable, or actions**. Those require a
+separately designed, authorized integration / proven website tools and testing.
+Do not put private API credentials or student data into the public site key.
+
+Legacy files `voqalize/brain.py`, `src/components/BuiltInVoicePanel.tsx`
+and `src/components/VoqalizeVoicePanel.tsx` remain in the repository for
+reference, but the app no longer mounts the Gemini/Groq BuiltInVoicePanel.
+The new hosted voice entry point is the official Voqalize site button.
+
+References:
+- https://docs.voqalize.com/hosted/first-call/
+- https://docs.voqalize.com/hosted/security/
