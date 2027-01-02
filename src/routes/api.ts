@@ -1769,15 +1769,40 @@ async function buildVoiceAttendanceContext(
   };
 }
 
+const ALLOWED_VOICE_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/wav',
+  'audio/mpeg',
+  'audio/x-m4a',
+  'audio/aac',
+]);
+
 apiRouter.post('/voice/ask', aiParseRateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const b = isPlainObject(req.body) ? req.body : {};
     const question = typeof b.question === 'string' ? b.question.trim() : '';
-    if (!question) {
-      return res.status(400).json({ error: 'Please ask a question.' });
+    const rawAudio = typeof b.audioBase64 === 'string' ? b.audioBase64.trim() : '';
+    const rawMime =
+      typeof b.audioMimeType === 'string'
+        ? b.audioMimeType.split(';')[0].trim().toLowerCase()
+        : '';
+
+    const hasAudio = rawAudio.length > 0;
+    if (!question && !hasAudio) {
+      return res.status(400).json({ error: 'Please speak or type a question.' });
     }
     if (question.length > 600) {
       return res.status(400).json({ error: 'Question must be 600 characters or fewer.' });
+    }
+    if (hasAudio) {
+      if (rawAudio.length > 4_000_000) {
+        return res.status(400).json({ error: 'Audio clip is too long. Please keep questions under 30 seconds.' });
+      }
+      if (!ALLOWED_VOICE_AUDIO_MIMES.has(rawMime)) {
+        return res.status(400).json({ error: 'Unsupported audio format. Please try again or type your question.' });
+      }
     }
 
     const history = Array.isArray(b.history)
@@ -1793,9 +1818,18 @@ apiRouter.post('/voice/ask', aiParseRateLimiter, async (req: AuthRequest, res: R
       : [];
 
     const context = await buildVoiceAttendanceContext(req, b);
-    const result = await answerVoiceAssistantQuestion({ question, history, context });
+    const result = await answerVoiceAssistantQuestion({
+      question,
+      audioBase64: hasAudio ? rawAudio : undefined,
+      audioMimeType: hasAudio ? rawMime : undefined,
+      history,
+      context,
+    });
     return res.json(result);
   } catch (error: unknown) {
+    if (error instanceof GeminiServiceError) {
+      return res.status(safeErrorStatus(error.statusCode)).json({ error: error.message });
+    }
     console.error('Built-in voice ask error:', error);
     return res.status(500).json({ error: 'Unable to answer right now. Please try again.' });
   }

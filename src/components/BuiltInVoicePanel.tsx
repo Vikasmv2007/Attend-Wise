@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Loader2,
   Mic,
-  MicOff,
   Send,
   Square,
   Volume2,
@@ -29,51 +28,9 @@ interface TranscriptEntry {
 
 interface VoiceAskResponse {
   reply: string;
+  transcript?: string;
   navigateTo?: string | null;
   source?: 'gemini' | 'groq' | 'local';
-}
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  length: number;
-  [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike;
-  };
-}
-
-interface SpeechRecognitionErrorEventLike {
-  error: string;
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as Record<string, unknown>;
-  const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-  return typeof ctor === 'function' ? (ctor as SpeechRecognitionCtor) : null;
 }
 
 const ALLOWED_TABS = new Set([
@@ -92,6 +49,33 @@ const QUICK_PROMPTS = [
   'What can I skip?',
   'Open calendar',
 ];
+
+function pickSupportedAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+  ];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 interface Props {
   open: boolean;
@@ -120,27 +104,36 @@ export function BuiltInVoicePanel({
   onCallStateChange,
 }: Props) {
   const { getToken } = useAuth();
-  const [listening, setListening] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
   const [handsFree, setHandsFree] = useState(true);
-  const [liveInterim, setLiveInterim] = useState('');
   const [typedInput, setTypedInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
 
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const finalBufferRef = useRef('');
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const meterTimerRef = useRef<number | null>(null);
+  const maxRecordTimerRef = useRef<number | null>(null);
+  const cancelSendRef = useRef(false);
+
   const openRef = useRef(open);
   const handsFreeRef = useRef(handsFree);
   const voiceOutputRef = useRef(voiceOutputEnabled);
   const transcriptRef = useRef(transcript);
   const thinkingRef = useRef(thinking);
   const endRef = useRef<HTMLDivElement | null>(null);
-  const startListeningRef = useRef<() => void>(() => {});
+  const startRecordingRef = useRef<() => Promise<void>>(async () => {});
 
-  const speechSupported = Boolean(getSpeechRecognitionCtor());
+  const micSupported =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined';
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
   useEffect(() => {
@@ -164,12 +157,37 @@ export function BuiltInVoicePanel({
   }, [thinking]);
 
   useEffect(() => {
-    onCallStateChange?.(listening || thinking || speaking);
-  }, [listening, thinking, speaking, onCallStateChange]);
+    onCallStateChange?.(recording || thinking || speaking);
+  }, [recording, thinking, speaking, onCallStateChange]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [transcript, liveInterim, thinking]);
+  }, [transcript, thinking]);
+
+  const clearTimersAndMeter = useCallback(() => {
+    if (meterTimerRef.current !== null) {
+      window.clearInterval(meterTimerRef.current);
+      meterTimerRef.current = null;
+    }
+    if (maxRecordTimerRef.current !== null) {
+      window.clearTimeout(maxRecordTimerRef.current);
+      maxRecordTimerRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setMicLevel(0);
+  }, []);
+
+  const releaseStream = useCallback(() => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+  }, []);
 
   const stopSpeaking = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -178,37 +196,40 @@ export function BuiltInVoicePanel({
     setSpeaking(false);
   }, []);
 
-  const stopListening = useCallback(() => {
-    const rec = recognitionRef.current;
-    recognitionRef.current = null;
-    if (rec) {
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        rec.abort();
-      } catch {
-        // Ignore teardown errors
+  const stopRecording = useCallback(
+    (discardAudio: boolean) => {
+      cancelSendRef.current = discardAudio;
+      clearTimersAndMeter();
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          releaseStream();
+          setRecording(false);
+        }
+      } else {
+        mediaRecorderRef.current = null;
+        releaseStream();
+        setRecording(false);
       }
-    }
-    finalBufferRef.current = '';
-    setListening(false);
-    setLiveInterim('');
-  }, []);
+    },
+    [clearTimersAndMeter, releaseStream]
+  );
 
   useEffect(() => {
     if (!open) {
-      stopListening();
+      stopRecording(true);
       stopSpeaking();
     }
-  }, [open, stopListening, stopSpeaking]);
+  }, [open, stopRecording, stopSpeaking]);
 
   useEffect(() => {
     return () => {
-      stopListening();
+      stopRecording(true);
       stopSpeaking();
     };
-  }, [stopListening, stopSpeaking]);
+  }, [stopRecording, stopSpeaking]);
 
   const speakText = useCallback(
     (text: string, onDone?: () => void) => {
@@ -225,9 +246,7 @@ export function BuiltInVoicePanel({
         const preferred =
           voices.find((v) => v.lang.toLowerCase().startsWith('en-in')) ||
           voices.find((v) => v.lang.toLowerCase().startsWith('en-'));
-        if (preferred) {
-          utterance.voice = preferred;
-        }
+        if (preferred) utterance.voice = preferred;
         utterance.onstart = () => setSpeaking(true);
         utterance.onend = () => {
           setSpeaking(false);
@@ -247,14 +266,10 @@ export function BuiltInVoicePanel({
     [ttsSupported]
   );
 
-  const askQuestion = useCallback(
-    async (rawQuestion: string, fromVoice: boolean) => {
-      const question = rawQuestion.trim();
-      if (!question || thinkingRef.current) return;
-
+  const sendToAssistant = useCallback(
+    async (payload: { question?: string; audioBase64?: string; audioMimeType?: string }, fromVoice: boolean) => {
+      if (thinkingRef.current) return;
       setErrorMsg(null);
-      setLiveInterim('');
-      stopListening();
       stopSpeaking();
 
       const historyPayload = transcriptRef.current.slice(-8).map((item) => ({
@@ -262,24 +277,45 @@ export function BuiltInVoicePanel({
         text: item.text,
       }));
 
-      setTranscript((prev) => [
-        ...prev.slice(-39),
-        { id: `u-${Date.now()}`, role: 'user', text: question },
-      ]);
+      const placeholderId = `u-${Date.now()}`;
+      if (payload.question) {
+        setTranscript((prev) => [
+          ...prev.slice(-39),
+          { id: placeholderId, role: 'user', text: payload.question! },
+        ]);
+      } else {
+        setTranscript((prev) => [
+          ...prev.slice(-39),
+          { id: placeholderId, role: 'user', text: '🎤 Voice question…' },
+        ]);
+      }
       setThinking(true);
 
       try {
         const res = await apiRequest<VoiceAskResponse>('/api/voice/ask', getToken, {
           method: 'POST',
           body: JSON.stringify({
-            question,
+            ...payload,
             history: historyPayload,
             referenceDate: todayDate,
             ...(useFirestore ? { workspaceSnapshot } : {}),
           }),
         });
 
-        const reply = (res.reply || '').trim() || "I didn't catch that. Try asking about your attendance or today's classes.";
+        if (!payload.question) {
+          const spokenText = (res.transcript || '').trim();
+          setTranscript((prev) =>
+            prev.map((entry) =>
+              entry.id === placeholderId
+                ? { ...entry, text: spokenText || '🎤 (Audio message)' }
+                : entry
+            )
+          );
+        }
+
+        const reply =
+          (res.reply || '').trim() ||
+          "I didn't catch that. Try asking about your attendance or today's classes.";
         setTranscript((prev) => [
           ...prev.slice(-39),
           { id: `a-${Date.now()}`, role: 'assistant', text: reply },
@@ -290,105 +326,174 @@ export function BuiltInVoicePanel({
         }
 
         speakText(reply, () => {
-          if (fromVoice && handsFreeRef.current && openRef.current) {
-            startListeningRef.current();
+          if (fromVoice && handsFreeRef.current && openRef.current && res.transcript) {
+            void startRecordingRef.current();
           }
         });
       } catch (err: unknown) {
+        if (!payload.question) {
+          setTranscript((prev) => prev.filter((entry) => entry.id !== placeholderId));
+        }
         const msg = err instanceof Error ? err.message : 'Unable to reach voice assistant.';
         setErrorMsg(msg);
       } finally {
         setThinking(false);
       }
     },
-    [getToken, todayDate, useFirestore, workspaceSnapshot, onNavigateTab, speakText, stopListening, stopSpeaking]
+    [getToken, todayDate, useFirestore, workspaceSnapshot, onNavigateTab, speakText, stopSpeaking]
   );
 
-  const startListening = useCallback(() => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setErrorMsg('Your browser does not support voice input. You can type your question below.');
+  const startRecording = useCallback(async () => {
+    if (!micSupported) {
+      setErrorMsg('Microphone recording is not supported in this browser. Type your question below.');
       return;
     }
 
     setErrorMsg(null);
     stopSpeaking();
-    stopListening();
+    stopRecording(true);
+    cancelSendRef.current = false;
 
-    const recognition = new Ctor();
-    recognition.lang = 'en-IN';
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    finalBufferRef.current = '';
-    recognitionRef.current = recognition;
-
-    recognition.onresult = (event: SpeechRecognitionEventLike) => {
-      if (recognitionRef.current !== recognition) return;
-      let interim = '';
-      let finalText = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const piece = res[0]?.transcript || '';
-        if (res.isFinal) {
-          finalText += piece;
-        } else {
-          interim += piece;
-        }
-      }
-      if (finalText) {
-        finalBufferRef.current = `${finalBufferRef.current} ${finalText}`.trim();
-      }
-      setLiveInterim(interim || finalBufferRef.current);
-    };
-
-    recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-      if (recognitionRef.current !== recognition) return;
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err: unknown) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setErrorMsg('Microphone permission was blocked. Allow mic access in your browser address bar and try again.');
         setHandsFree(false);
-      } else if (event.error === 'audio-capture') {
+      } else if (name === 'NotFoundError') {
         setErrorMsg('No microphone detected. Check your audio input or type your question below.');
-      } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
-        setErrorMsg(`Voice input error (${event.error}). Try tapping Speak again.`);
+      } else {
+        setErrorMsg('Could not access your microphone. You can also type your question below.');
       }
-      setListening(false);
-      setLiveInterim('');
-    };
-
-    recognition.onend = () => {
-      if (recognitionRef.current !== recognition) return;
-      const spoken = finalBufferRef.current.trim();
-      finalBufferRef.current = '';
-      recognitionRef.current = null;
-      setListening(false);
-      setLiveInterim('');
-      if (spoken) {
-        void askQuestion(spoken, true);
-      }
-    };
-
-    try {
-      recognition.start();
-      setListening(true);
-    } catch {
-      recognitionRef.current = null;
-      setListening(false);
-      setErrorMsg('Could not start the microphone. Try tapping Speak again.');
+      return;
     }
-  }, [askQuestion, stopListening, stopSpeaking]);
+
+    streamRef.current = stream;
+    chunksRef.current = [];
+
+    const preferredMime = pickSupportedAudioMimeType();
+    let recorder: MediaRecorder;
+    try {
+      recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+
+    mediaRecorderRef.current = recorder;
+
+    recorder.ondataavailable = (ev: BlobEvent) => {
+      if (ev.data && ev.data.size > 0) {
+        chunksRef.current.push(ev.data);
+      }
+    };
+
+    recorder.onstop = async () => {
+      clearTimersAndMeter();
+      const recordedChunks = chunksRef.current;
+      chunksRef.current = [];
+      const rawMime = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0].trim().toLowerCase();
+      mediaRecorderRef.current = null;
+      releaseStream();
+      setRecording(false);
+
+      if (cancelSendRef.current || !openRef.current) {
+        cancelSendRef.current = false;
+        return;
+      }
+
+      const blob = new Blob(recordedChunks, { type: rawMime || 'audio/webm' });
+      if (blob.size < 800) {
+        setErrorMsg('Recording was too short. Tap Speak and ask your question clearly.');
+        return;
+      }
+
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        await sendToAssistant(
+          {
+            audioBase64,
+            audioMimeType: rawMime || 'audio/webm',
+          },
+          true
+        );
+      } catch {
+        setErrorMsg('Could not process your recording. Please try again or type below.');
+      }
+    };
+
+    recorder.start(250);
+    setRecording(true);
+
+    // Volume meter + simple silence auto-stop (triggers once user speaks, then stays quiet ~1.4s)
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        let heardSpeech = false;
+        let lastLoudTs = Date.now();
+        const startedAt = Date.now();
+
+        meterTimerRef.current = window.setInterval(() => {
+          analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i++) {
+            const norm = (data[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const scaled = Math.min(1, rms * 6);
+          setMicLevel(scaled);
+
+          const now = Date.now();
+          if (rms > 0.035) {
+            heardSpeech = true;
+            lastLoudTs = now;
+          } else if (heardSpeech && now - lastLoudTs > 1400) {
+            stopRecording(false);
+          } else if (!heardSpeech && now - startedAt > 8000) {
+            stopRecording(true);
+            setErrorMsg('No speech detected. Tap Speak when ready to ask a question.');
+          }
+        }, 120);
+      }
+    } catch {
+      // Metering is optional; user can always tap Stop & Send
+    }
+
+    // Hard safety cap of 25 seconds per question
+    maxRecordTimerRef.current = window.setTimeout(() => {
+      stopRecording(false);
+    }, 25000);
+  }, [micSupported, stopSpeaking, stopRecording, clearTimersAndMeter, releaseStream, sendToAssistant]);
 
   useEffect(() => {
-    startListeningRef.current = startListening;
-  }, [startListening]);
+    startRecordingRef.current = startRecording;
+  }, [startRecording]);
 
   const handleToggleMic = () => {
-    if (listening) {
-      stopListening();
+    if (recording) {
+      stopRecording(false);
     } else if (speaking) {
       stopSpeaking();
-      startListening();
+      void startRecording();
     } else {
-      startListening();
+      void startRecording();
     }
   };
 
@@ -397,15 +502,15 @@ export function BuiltInVoicePanel({
     const text = typedInput.trim();
     if (!text) return;
     setTypedInput('');
-    void askQuestion(text, false);
+    void sendToAssistant({ question: text }, false);
   };
 
   if (!open) return null;
 
-  const statusLabel = listening
-    ? 'Listening…'
+  const statusLabel = recording
+    ? 'Listening… (stops when you pause)'
     : thinking
-    ? 'Checking attendance…'
+    ? 'Understanding & checking attendance…'
     : speaking
     ? 'Speaking…'
     : 'Ready · Built-in Voice';
@@ -417,13 +522,13 @@ export function BuiltInVoicePanel({
         <div className="flex items-center gap-2.5 min-w-0">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-              listening
-                ? 'bg-safe animate-pulse'
+              recording
+                ? 'bg-crit animate-pulse'
                 : speaking
                 ? 'bg-accent animate-pulse'
                 : thinking
                 ? 'bg-warn animate-pulse'
-                : 'bg-safe/70'
+                : 'bg-safe'
             }`}
           />
           <div className="min-w-0">
@@ -465,11 +570,26 @@ export function BuiltInVoicePanel({
 
       {/* Body */}
       <div className="p-4 space-y-3 overflow-y-auto flex-1">
-        {!speechSupported && (
+        {recording && (
+          <div className="space-y-1">
+            <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden border border-rule">
+              <div
+                className="h-full bg-safe transition-all duration-100"
+                style={{ width: `${Math.max(6, Math.round(micLevel * 100))}%` }}
+              />
+            </div>
+            <div className="text-[10px] text-muted flex justify-between">
+              <span>Recording microphone directly</span>
+              <span>Tap Stop &amp; Send anytime</span>
+            </div>
+          </div>
+        )}
+
+        {!micSupported && (
           <div className="p-2.5 rounded-lg bg-warn-soft border border-warn/30 text-[11px] text-ink/90 flex items-start gap-2">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-warn" />
             <span>
-              Voice input works best in Chrome or Edge. You can still type questions below and hear spoken answers.
+              Microphone recording isn&apos;t available in this browser. Type your question below instead.
             </span>
           </div>
         )}
@@ -483,7 +603,7 @@ export function BuiltInVoicePanel({
 
         {/* Transcript */}
         <div className="rounded-lg border border-rule bg-surface/70 p-3 min-h-[140px] max-h-[250px] overflow-y-auto space-y-2 text-xs">
-          {transcript.length === 0 && !liveInterim && !thinking ? (
+          {transcript.length === 0 && !thinking ? (
             <div className="space-y-2.5">
               <p className="text-muted leading-relaxed">
                 Ask about your attendance, today&apos;s classes, safe skips, or say &ldquo;open calendar&rdquo;.
@@ -493,7 +613,7 @@ export function BuiltInVoicePanel({
                   <button
                     key={q}
                     type="button"
-                    onClick={() => void askQuestion(q, false)}
+                    onClick={() => void sendToAssistant({ question: q }, false)}
                     className="px-2.5 py-1 text-[11px] font-medium bg-subtle hover:bg-accent-soft border border-rule rounded-md text-ink transition-colors"
                   >
                     {q}
@@ -519,18 +639,11 @@ export function BuiltInVoicePanel({
                   </div>
                 </div>
               ))}
-              {liveInterim && (
-                <div className="flex justify-end">
-                  <div className="max-w-[85%] px-2.5 py-1.5 rounded-lg bg-accent-soft text-ink/80 italic">
-                    {liveInterim}
-                  </div>
-                </div>
-              )}
               {thinking && (
                 <div className="flex justify-start">
                   <div className="px-2.5 py-1.5 rounded-lg bg-subtle border border-rule text-muted inline-flex items-center gap-1.5">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    Thinking…
+                    Processing…
                   </div>
                 </div>
               )}
@@ -564,18 +677,16 @@ export function BuiltInVoicePanel({
       <div className="px-4 py-3 border-t border-rule bg-subtle/40 flex items-center justify-between gap-2">
         <button
           type="button"
-          disabled={thinking || !speechSupported}
+          disabled={thinking || !micSupported}
           onClick={handleToggleMic}
           className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 ${
-            listening
-              ? 'bg-crit text-white hover:opacity-90'
-              : 'aw-btn-3d'
+            recording ? 'bg-crit text-white hover:opacity-90' : 'aw-btn-3d'
           }`}
         >
-          {listening ? (
+          {recording ? (
             <>
-              <MicOff className="w-3.5 h-3.5" />
-              Stop Listening
+              <Square className="w-3 h-3 fill-current" />
+              Stop &amp; Send
             </>
           ) : (
             <>
@@ -597,7 +708,7 @@ export function BuiltInVoicePanel({
           </button>
         )}
 
-        {speechSupported && (
+        {micSupported && (
           <label className="inline-flex items-center gap-1.5 text-[11px] text-muted select-none cursor-pointer pl-1">
             <input
               type="checkbox"

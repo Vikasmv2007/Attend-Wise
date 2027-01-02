@@ -496,7 +496,10 @@ export function OnboardingWizard({
               <button
                 key={item.num}
                 type="button"
-                onClick={() => setStep(item.num)}
+                onClick={() => {
+                  setError(null);
+                  setStep(item.num);
+                }}
                 className={`px-3.5 py-3 rounded-md border text-left transition-all duration-150 ${
                   active
                     ? 'bg-accent border-accent text-accent-ink'
@@ -865,7 +868,10 @@ export function OnboardingWizard({
           <div className="pt-5 border-t border-rule flex items-center justify-between gap-4">
             <button
               type="button"
-              onClick={() => setStep((s) => Math.max(1, s - 1))}
+              onClick={() => {
+                setError(null);
+                setStep((s) => Math.max(1, s - 1));
+              }}
               disabled={step === 1 || saving}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-ink bg-surface border border-rule hover:bg-subtle rounded-md disabled:opacity-40 transition-colors"
             >
@@ -877,7 +883,10 @@ export function OnboardingWizard({
               {step < 4 ? (
                 <button
                   type="button"
-                  onClick={() => setStep((s) => Math.min(4, s + 1))}
+                  onClick={() => {
+                    setError(null);
+                    setStep((s) => Math.min(4, s + 1));
+                  }}
                   className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium aw-btn-3d transition-colors"
                 >
                   Continue

@@ -839,9 +839,91 @@ async function generateStructuredResult<T>(params: {
   responseSchema: Record<string, unknown>;
   normalizeResult: (rawParsed: unknown, rawText: string) => T | null;
 }): Promise<T | null> {
+  const ai = params.ai !== undefined ? params.ai : getGeminiClient();
+  let lastParsedError: { code: number; message: string; transient: boolean } | null = null;
+  let preferredTransientError: { code: number; message: string; transient: boolean } | null = null;
+
+  if (ai) {
+    const attempts: Array<{
+      model: string;
+      useSchema: boolean;
+      delayMs: number;
+      timeoutMs: number;
+    }> = [
+      { model: 'gemini-3.5-flash-lite', useSchema: true, delayMs: 0, timeoutMs: 35000 },
+      { model: 'gemini-3.5-flash-lite', useSchema: false, delayMs: 1500, timeoutMs: 35000 },
+    ];
+
+    const startedAt = Date.now();
+    const maxWallMs = 110000;
+
+    for (const step of attempts) {
+      const elapsed = Date.now() - startedAt;
+      const remainingBudget = maxWallMs - elapsed;
+      if (remainingBudget < 3500) break;
+
+      if (step.delayMs > 0) {
+        const jitter = Math.floor(Math.random() * 350);
+        const waitMs = Math.min(step.delayMs + jitter, remainingBudget - 3000);
+        if (waitMs > 0) {
+          await sleep(waitMs);
+        }
+      }
+
+      const attemptTimeout = Math.min(
+        step.timeoutMs,
+        Math.max(3500, maxWallMs - (Date.now() - startedAt))
+      );
+
+      try {
+        const config: Record<string, unknown> = {
+          systemInstruction: params.systemInstruction,
+          responseMimeType: 'application/json',
+        };
+        if (step.model === 'gemini-4-hydrogen') {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+        if (step.useSchema) {
+          config.responseSchema = params.responseSchema;
+        }
+
+        const res: GenerateContentResponse = await withTimeout(
+          ai.models.generateContent({
+            model: step.model,
+            contents: params.contents,
+            config: config as Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
+          }),
+          attemptTimeout
+        );
+
+        const rawText = (res.text ?? '').trim();
+        const rawParsed = extractJsonObjectOrArray(rawText);
+        const normalized = params.normalizeResult(rawParsed, rawText);
+
+        if (normalized !== null) {
+          return normalized;
+        }
+      } catch (err) {
+        const parsed = parseUpstreamError(err);
+        lastParsedError = parsed;
+        if (parsed.transient && !preferredTransientError) {
+          preferredTransientError = parsed;
+        }
+
+        const isAuthError =
+          parsed.code === 401 ||
+          parsed.code === 403 ||
+          parsed.message.toLowerCase().includes('api key');
+        if (isAuthError) {
+          break;
+        }
+      }
+    }
+  }
+
+  // Secondary fallback: Groq (only used if Gemini is absent or failed)
   let groqError: Error | null = null;
   const groqKey = getGroqApiKey();
-
   if (groqKey) {
     try {
       const rawText = await callGroqAPI(params.contents, params.systemInstruction);
@@ -855,109 +937,20 @@ async function generateStructuredResult<T>(params: {
     } catch (err) {
       groqError = err instanceof Error ? err : new Error(String(err));
       if (groqError instanceof GeminiServiceError && groqError.statusCode === 429) {
-        console.warn('Groq rate limit encountered, switching to fallback:', groqError.message);
+        console.warn('Groq rate limit encountered:', groqError.message);
       } else {
-        console.error('Groq extraction error:', groqError.message);
+        console.warn('Groq extraction fallback failed:', groqError.message);
       }
     }
   }
 
-  const ai = params.ai !== undefined ? params.ai : getGeminiClient();
-  if (!ai) {
-    if (groqError) {
-      if (groqError instanceof GeminiServiceError) throw groqError;
-      throw new GeminiServiceError(groqError.message, 500);
-    }
-    return null;
-  }
-
-  const attempts: Array<{
-    model: string;
-    useSchema: boolean;
-    delayMs: number;
-    timeoutMs: number;
-  }> = [
-    { model: 'gemini-3.5-flash-lite', useSchema: true, delayMs: 0, timeoutMs: 35000 },
-    { model: 'gemini-3.5-flash-lite', useSchema: false, delayMs: 1500, timeoutMs: 35000 },
-  ];
-
-  const startedAt = Date.now();
-  const maxWallMs = 110000;
-  let lastParsedError: { code: number; message: string; transient: boolean } | null = null;
-  let preferredTransientError: { code: number; message: string; transient: boolean } | null = null;
-
-  for (const step of attempts) {
-    const elapsed = Date.now() - startedAt;
-    const remainingBudget = maxWallMs - elapsed;
-    if (remainingBudget < 3500) break;
-
-    if (step.delayMs > 0) {
-      const jitter = Math.floor(Math.random() * 350);
-      const waitMs = Math.min(step.delayMs + jitter, remainingBudget - 3000);
-      if (waitMs > 0) {
-        await sleep(waitMs);
-      }
-    }
-
-    const attemptTimeout = Math.min(
-      step.timeoutMs,
-      Math.max(3500, maxWallMs - (Date.now() - startedAt))
-    );
-
-    try {
-      const config: Record<string, unknown> = {
-        systemInstruction: params.systemInstruction,
-        responseMimeType: 'application/json',
-      };
-      if (step.model === 'gemini-4-hydrogen') {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
-      if (step.useSchema) {
-        config.responseSchema = params.responseSchema;
-      }
-
-      const res: GenerateContentResponse = await withTimeout(
-        ai.models.generateContent({
-          model: step.model,
-          contents: params.contents,
-          config: config as Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
-        }),
-        attemptTimeout
-      );
-
-      const rawText = (res.text ?? '').trim();
-      const rawParsed = extractJsonObjectOrArray(rawText);
-      const normalized = params.normalizeResult(rawParsed, rawText);
-
-      if (normalized !== null) {
-        return normalized;
-      }
-    } catch (err) {
-      const parsed = parseUpstreamError(err);
-      lastParsedError = parsed;
-      if (parsed.transient && !preferredTransientError) {
-        preferredTransientError = parsed;
-      }
-
-      const isAuthError =
-        parsed.code === 401 ||
-        parsed.code === 403 ||
-        parsed.message.toLowerCase().includes('api key');
-      if (isAuthError) {
-        if (groqError) {
-          throw new GeminiServiceError(groqError.message, 500);
-        }
-        throw new GeminiServiceError(parsed.message, parsed.code);
-      }
-    }
-  }
-
-  if (groqError) {
-    throw new GeminiServiceError(groqError.message, 500);
-  }
   const finalError = preferredTransientError || lastParsedError;
   if (finalError && finalError.code !== 503) {
     throw new GeminiServiceError(finalError.message, finalError.code);
+  }
+  if (groqError) {
+    if (groqError instanceof GeminiServiceError) throw groqError;
+    throw new GeminiServiceError(groqError.message, 500);
   }
   return null;
 }
@@ -5344,6 +5337,7 @@ export interface VoiceAssistantContext {
 
 export interface VoiceAssistantResult {
   reply: string;
+  transcript?: string;
   navigateTo: VoiceAllowedTab | null;
   source: 'gemini' | 'groq' | 'local';
 }
@@ -5533,29 +5527,42 @@ function answerVoiceLocally(question: string, ctx: VoiceAssistantContext): Voice
 }
 
 export async function answerVoiceAssistantQuestion(params: {
-  question: string;
+  question?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
   context: VoiceAssistantContext;
 }): Promise<VoiceAssistantResult> {
-  const { question, history, context } = params;
+  const { question = '', audioBase64, audioMimeType, history, context } = params;
+  const hasAudio = Boolean(audioBase64 && audioMimeType);
+
   const systemInstruction = [
     'You are the built-in AttendWise voice assistant for a college student.',
-    'Respond ONLY with a valid JSON object: {"reply": string, "navigateTo": string | null}.',
+    hasAudio
+      ? 'First transcribe the student audio accurately into "transcript", then answer it in "reply". Respond ONLY with a valid JSON object: {"transcript": string, "reply": string, "navigateTo": string | null}.'
+      : 'Respond ONLY with a valid JSON object: {"reply": string, "navigateTo": string | null}.',
     'Allowed navigateTo values: "dashboard", "calendar", "attendance", "absence", "productivity", "analytics", "settings", or null.',
     'Keep "reply" concise (1 to 3 short spoken sentences), plain text without markdown, bullets, or emojis.',
     'Base every number strictly on the provided student data JSON. Do not invent classes or percentages.',
     'Remind the student not to skip 1-credit courses or labs lightly when relevant.',
-  ].join(' ');
+    hasAudio
+      ? 'If the audio is silent or unintelligible, set "transcript" to "" and "reply" to "I could not hear that clearly. Please try speaking again."'
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const recentTurns = history
     .slice(-6)
     .map((t) => `${t.role === 'user' ? 'Student' : 'Assistant'}: ${t.text}`)
     .join('\n');
 
-  const prompt = [
+  const textPrompt = [
     `Student attendance data JSON:\n${JSON.stringify(context)}`,
     recentTurns ? `Recent conversation:\n${recentTurns}` : '',
-    `Student question: ${question}`,
+    hasAudio
+      ? 'Listen to the attached audio clip from the student, transcribe it, and reply.'
+      : `Student question: ${question}`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -5565,34 +5572,68 @@ export async function answerVoiceAssistantQuestion(params: {
     const obj = raw as Record<string, unknown>;
     const reply = typeof obj.reply === 'string' ? obj.reply.replace(/[*_`#]+/g, '').trim() : '';
     if (!reply) return null;
+    const transcript =
+      typeof obj.transcript === 'string' ? obj.transcript.trim().slice(0, 600) : undefined;
     const navRaw = typeof obj.navigateTo === 'string' ? obj.navigateTo.trim().toLowerCase() : '';
     const navigateTo = VOICE_ALLOWED_TABS.has(navRaw) ? (navRaw as VoiceAllowedTab) : null;
-    return { reply: reply.slice(0, 600), navigateTo, source: 'gemini' };
+    return {
+      reply: reply.slice(0, 600),
+      ...(transcript !== undefined ? { transcript } : {}),
+      navigateTo,
+      source: 'gemini',
+    };
   };
 
   const ai = getGeminiClient();
   if (ai) {
     try {
+      const inputPayload = hasAudio
+        ? [
+            {
+              type: 'audio' as const,
+              mime_type: audioMimeType!,
+              data: audioBase64!,
+            },
+            {
+              type: 'text' as const,
+              text: textPrompt,
+            },
+          ]
+        : textPrompt;
+
       const interaction = await withTimeout(
         ai.interactions.create({
           model: 'gemini-helium',
-          input: prompt,
+          input: inputPayload,
           system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'minimal' },
           store: false,
         }),
-        18000
+        25000
       );
       const parsed = normalize(extractJsonObjectOrArray((interaction.output_text ?? '').trim()));
-      if (parsed) return parsed;
+      if (parsed) {
+        if (!parsed.navigateTo && parsed.transcript) {
+          parsed.navigateTo = detectRequestedTab(parsed.transcript.toLowerCase());
+        }
+        return parsed;
+      }
     } catch (err) {
       console.warn('Voice assistant Gemini fallback:', err instanceof Error ? err.message : err);
     }
   }
 
+  if (hasAudio) {
+    throw new GeminiServiceError(
+      'Unable to transcribe voice audio right now. Please type your question below or try again.',
+      503
+    );
+  }
+
   const groqKey = getGroqApiKey();
   if (groqKey) {
     try {
-      const rawText = await callGroqAPI(prompt, systemInstruction);
+      const rawText = await callGroqAPI(textPrompt, systemInstruction);
       const parsed = normalize(extractJsonObjectOrArray(rawText));
       if (parsed) return { ...parsed, source: 'groq' };
     } catch (err) {
