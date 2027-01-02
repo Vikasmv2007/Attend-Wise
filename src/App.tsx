@@ -141,6 +141,12 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
+// Stable links for navigation tools, bookmarks and browser history.
+function workspaceTab(hash: string): NavTab | undefined {
+  if (hash === '#workspace') return 'dashboard';
+  return NAV_ITEMS.find(item => hash === '#/' + item.id)?.id;
+}
+
 function getCalendarSyncBounds(todayDate: string): { timeMin: string; timeMax: string } {
   const [y, m] = todayDate.split('-').map(Number);
   const startMonth = `${y}-${String(m).padStart(2, '0')}-01`;
@@ -190,7 +196,14 @@ function AttendWiseShell() {
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, selectTab] = useState<NavTab>(() => workspaceTab(window.location.hash) ?? 'dashboard');
+  const setActiveTab = useCallback((tab: NavTab) => {
+    if (!NAV_ITEMS.some(item => item.id === tab)) return;
+    if (window.location.hash !== '#/' + tab) {
+      window.history.pushState({ ...window.history.state, awWorkspace: true }, '', '#/' + tab);
+    }
+    selectTab(tab);
+  }, []);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [forceOnboarding, setForceOnboarding] = useState(false);
@@ -373,7 +386,7 @@ function AttendWiseShell() {
         setAuthModalMode(null);
         setShowLanding(false);
         if (!window.history.state?.awWorkspace) {
-          window.history.pushState({ awWorkspace: true }, '', '#workspace');
+          window.history.pushState({ awWorkspace: true }, '', workspaceTab(window.location.hash) ? window.location.hash : '#workspace');
         }
       }
     } finally {
@@ -932,7 +945,7 @@ function AttendWiseShell() {
     setAuthModalMode(null);
     await signInAsDemoUser();
     if (!window.history.state?.awWorkspace) {
-      window.history.pushState({ awWorkspace: true }, '', '#workspace');
+      window.history.pushState({ awWorkspace: true }, '', workspaceTab(window.location.hash) ? window.location.hash : '#workspace');
     }
   }, [signInAsDemoUser]);
 
@@ -952,8 +965,16 @@ function AttendWiseShell() {
   }, [isDemoUser, logout]);
 
   useEffect(() => {
+    const syncTab = () => {
+      const target = workspaceTab(window.location.hash);
+      if (!target) return false;
+      selectTab(target);
+      setMobileNavOpen(false);
+      setNotifDrawerOpen(false);
+      return true;
+    };
     const onPopState = (event: PopStateEvent) => {
-      if (!user || event.state?.awWorkspace) return;
+      if (syncTab() || !user || event.state?.awWorkspace) return;
       setMobileNavOpen(false);
       setNotifDrawerOpen(false);
       setForceOnboarding(false);
@@ -965,7 +986,11 @@ function AttendWiseShell() {
       }
     };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', syncTab);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', syncTab);
+    };
   }, [user, isDemoUser, logout]);
 
   const engineInput: EngineInput | null = useMemo(() => {
@@ -1451,7 +1476,7 @@ function AttendWiseShell() {
                   onClick={() => {
                     setShowLanding(false);
                     if (!window.history.state?.awWorkspace) {
-                      window.history.pushState({ awWorkspace: true }, '', '#workspace');
+                      window.history.pushState({ awWorkspace: true }, '', workspaceTab(window.location.hash) ? window.location.hash : '#workspace');
                     }
                   }}
                   className="hidden sm:inline-flex items-center px-3 py-2 text-xs font-semibold text-accent hover:underline underline-offset-4 whitespace-nowrap shrink-0"
@@ -1526,7 +1551,7 @@ function AttendWiseShell() {
                             onClick={() => {
                               setShowLanding(false);
                               if (!window.history.state?.awWorkspace) {
-                                window.history.pushState({ awWorkspace: true }, '', '#workspace');
+                                window.history.pushState({ awWorkspace: true }, '', workspaceTab(window.location.hash) ? window.location.hash : '#workspace');
                               }
                             }}
                             className="font-semibold text-accent hover:underline"
@@ -1960,10 +1985,16 @@ function AttendWiseShell() {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
-              <button
+              <a
                 key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
+                href={'#/' + item.id}
+                aria-current={active ? 'page' : undefined}
+                onClick={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  setActiveTab(item.id);
+                  setMobileNavOpen(false);
+                }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] transition-all duration-150 whitespace-nowrap ${
                   active
                     ? 'aw-btn-3d font-semibold'
@@ -1976,7 +2007,7 @@ function AttendWiseShell() {
                   }`}
                 />
                 <span>{item.label}</span>
-              </button>
+              </a>
             );
           })}
         </nav>
@@ -2037,10 +2068,13 @@ function AttendWiseShell() {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
-                  <button
+                  <a
                     key={item.id}
-                    type="button"
-                    onClick={() => {
+                    href={'#/' + item.id}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={(event) => {
+                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
                       setActiveTab(item.id);
                       setMobileNavOpen(false);
                     }}
@@ -2052,7 +2086,7 @@ function AttendWiseShell() {
                   >
                     <Icon className="w-4 h-4" />
                     <span>{item.label}</span>
-                  </button>
+                  </a>
                 );
               })}
             </nav>
