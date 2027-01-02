@@ -2,7 +2,6 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { GenerateContentResponse, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import ExcelJS from 'exceljs';
-import { PDFParse } from 'pdf-parse';
 
 export class GeminiServiceError extends Error {
   statusCode: number;
@@ -104,6 +103,8 @@ function stripPdfPageMarkers(raw: string): string {
 }
 
 async function parsePdfContent(buffer: Buffer): Promise<ExtractedPdfContent> {
+  // Import PDF processing only when needed; the serverless voice API must not load PDF.js on startup.
+  const { PDFParse } = await import('pdf-parse');
   const parser = new PDFParse({ data: buffer });
   try {
     const textResult = await parser.getText({
@@ -183,6 +184,8 @@ async function renderPdfPageImages(
 ): Promise<RenderedPdfPageImage[]> {
   const maxPages = options?.maxPages ?? 12;
   const scale = options?.scale ?? 1.75;
+  // Import PDF processing only when needed; the serverless voice API must not load PDF.js on startup.
+  const { PDFParse } = await import('pdf-parse');
   const parser = new PDFParse({ data: buffer });
   try {
     const ss = await parser.getScreenshot({ scale });
