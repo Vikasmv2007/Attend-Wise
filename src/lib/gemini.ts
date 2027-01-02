@@ -30,7 +30,34 @@ function getGeminiClient(): GoogleGenAI | null {
     return null;
   }
 }
+let cachedAudioClient: { key: string; client: GoogleGenAI } | null = null;
 
+function getAudioGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+  if (!apiKey || apiKey === 'No key selected' || apiKey.trim() === '') {
+    return null;
+  }
+  const trimmed = apiKey.trim();
+  if (cachedAudioClient && cachedAudioClient.key === trimmed) {
+    return cachedAudioClient.client;
+  }
+  try {
+    // Audio transcription (gemini-3.5-transcribe) requires v1beta on @google/genai >= 3.0.0.
+    const client = new GoogleGenAI({
+      apiKey: trimmed,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    cachedAudioClient = { key: trimmed, client };
+    return client;
+  } catch {
+    return null;
+  }
+}
 function normalizeMimeType(rawMime: string, filename: string): string {
   const lowerMime = (rawMime || '').trim().toLowerCase();
   const lowerName = (filename || '').trim().toLowerCase();
@@ -5526,6 +5553,134 @@ function answerVoiceLocally(question: string, ctx: VoiceAssistantContext): Voice
   };
 }
 
+function normalizeVoiceAudioMime(rawMime: string): string {
+  const base = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base || 'audio/webm';
+}
+
+function extractInteractionText(interaction: {
+  output_text?: string;
+  steps?: unknown[];
+}): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (!Array.isArray(interaction.steps)) return '';
+  const parts: string[] = [];
+  for (const step of interaction.steps) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as { type?: string; content?: unknown };
+    if (s.type !== 'model_output' || !Array.isArray(s.content)) continue;
+    for (const block of s.content) {
+      if (block && typeof block === 'object') {
+        const b = block as { type?: string; text?: string };
+        if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+          parts.push(b.text.trim());
+        }
+      }
+    }
+  }
+  return parts.join(' ').trim();
+}
+
+async function transcribeVoiceAudio(
+  audioBase64: string,
+  audioMimeType: string
+): Promise<string> {
+  const audioAi = getAudioGeminiClient();
+  if (!audioAi) {
+    throw new GeminiServiceError(
+      'Voice transcription requires a Gemini API key in Settings > Secrets. You can still type your question below.',
+      503
+    );
+  }
+
+  const normalizedMime = normalizeVoiceAudioMime(audioMimeType);
+  const attempts: Array<{ model: string; prompt: string }> = [
+    {
+      model: 'gemini-3.5-transcribe',
+      prompt: 'Transcribe this audio accurately. Return only the spoken words.',
+    },
+    {
+      model: 'gemini-helium',
+      prompt:
+        'Transcribe only the spoken words in this audio clip with no extra commentary. If there is no clear speech, return an empty string.',
+    },
+  ];
+
+  let lastError: { code: number; message: string; transient: boolean } | null = null;
+
+  for (const attempt of attempts) {
+    try {
+      const interaction = await withTimeout(
+        audioAi.interactions.create({
+          model: attempt.model,
+          input: [
+            {
+              type: 'audio' as const,
+              data: audioBase64,
+              mime_type: normalizedMime,
+            },
+            {
+              type: 'text' as const,
+              text: attempt.prompt,
+            },
+          ],
+          store: false,
+        }),
+        25000
+      );
+
+      const rawTranscript = extractInteractionText(interaction as { output_text?: string; steps?: unknown[] });
+      return rawTranscript.replace(/^["'`]+|["'`]+$/g, '').trim().slice(0, 600);
+    } catch (err) {
+      const parsed = parseUpstreamError(err);
+      lastError = parsed;
+      console.warn(
+        `Voice transcription failed (${attempt.model}, ${normalizedMime}, status ${parsed.code}):`,
+        parsed.message
+      );
+
+      const isAuthError =
+        parsed.code === 401 ||
+        parsed.code === 403 ||
+        parsed.message.toLowerCase().includes('api key');
+      if (isAuthError) {
+        throw new GeminiServiceError(
+          'Voice transcription could not authenticate with the Gemini API key. Check Settings > Secrets, or type your question below.',
+          401
+        );
+      }
+      if (parsed.code === 429) {
+        throw new GeminiServiceError(
+          'Gemini rate limit reached. Please wait a moment and try again, or type your question below.',
+          429
+        );
+      }
+    }
+  }
+
+  if (lastError) {
+    if (lastError.code === 504) {
+      throw new GeminiServiceError(
+        'Voice transcription timed out. Please try a shorter question or type below.',
+        504
+      );
+    }
+    throw new GeminiServiceError(
+      `Unable to transcribe voice audio (${lastError.message}). Please try again or type your question below.`,
+      lastError.code >= 400 && lastError.code < 600 ? lastError.code : 503
+    );
+  }
+
+  throw new GeminiServiceError(
+    'Unable to transcribe voice audio right now. Please type your question below or try again.',
+    503
+  );
+}
+
 export async function answerVoiceAssistantQuestion(params: {
   question?: string;
   audioBase64?: string;
@@ -5533,24 +5688,32 @@ export async function answerVoiceAssistantQuestion(params: {
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
   context: VoiceAssistantContext;
 }): Promise<VoiceAssistantResult> {
-  const { question = '', audioBase64, audioMimeType, history, context } = params;
+  const { audioBase64, audioMimeType, history, context } = params;
   const hasAudio = Boolean(audioBase64 && audioMimeType);
+  let effectiveQuestion = (params.question || '').trim();
+  let transcript: string | undefined;
+
+  if (hasAudio) {
+    transcript = await transcribeVoiceAudio(audioBase64!, audioMimeType!);
+    if (!transcript) {
+      return {
+        transcript: '',
+        reply: 'I could not hear that clearly. Please try speaking again.',
+        navigateTo: null,
+        source: 'gemini',
+      };
+    }
+    effectiveQuestion = transcript;
+  }
 
   const systemInstruction = [
     'You are the built-in AttendWise voice assistant for a college student.',
-    hasAudio
-      ? 'First transcribe the student audio accurately into "transcript", then answer it in "reply". Respond ONLY with a valid JSON object: {"transcript": string, "reply": string, "navigateTo": string | null}.'
-      : 'Respond ONLY with a valid JSON object: {"reply": string, "navigateTo": string | null}.',
+    'Respond ONLY with a valid JSON object: {"reply": string, "navigateTo": string | null}.',
     'Allowed navigateTo values: "dashboard", "calendar", "attendance", "absence", "productivity", "analytics", "settings", or null.',
     'Keep "reply" concise (1 to 3 short spoken sentences), plain text without markdown, bullets, or emojis.',
     'Base every number strictly on the provided student data JSON. Do not invent classes or percentages.',
     'Remind the student not to skip 1-credit courses or labs lightly when relevant.',
-    hasAudio
-      ? 'If the audio is silent or unintelligible, set "transcript" to "" and "reply" to "I could not hear that clearly. Please try speaking again."'
-      : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  ].join(' ');
 
   const recentTurns = history
     .slice(-6)
@@ -5560,9 +5723,7 @@ export async function answerVoiceAssistantQuestion(params: {
   const textPrompt = [
     `Student attendance data JSON:\n${JSON.stringify(context)}`,
     recentTurns ? `Recent conversation:\n${recentTurns}` : '',
-    hasAudio
-      ? 'Listen to the attached audio clip from the student, transcribe it, and reply.'
-      : `Student question: ${question}`,
+    `Student question: ${effectiveQuestion}`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -5572,14 +5733,12 @@ export async function answerVoiceAssistantQuestion(params: {
     const obj = raw as Record<string, unknown>;
     const reply = typeof obj.reply === 'string' ? obj.reply.replace(/[*_`#]+/g, '').trim() : '';
     if (!reply) return null;
-    const transcript =
-      typeof obj.transcript === 'string' ? obj.transcript.trim().slice(0, 600) : undefined;
     const navRaw = typeof obj.navigateTo === 'string' ? obj.navigateTo.trim().toLowerCase() : '';
     const navigateTo = VOICE_ALLOWED_TABS.has(navRaw) ? (navRaw as VoiceAllowedTab) : null;
     return {
       reply: reply.slice(0, 600),
       ...(transcript !== undefined ? { transcript } : {}),
-      navigateTo,
+      navigateTo: navigateTo ?? detectRequestedTab(effectiveQuestion.toLowerCase()),
       source: 'gemini',
     };
   };
@@ -5587,47 +5746,33 @@ export async function answerVoiceAssistantQuestion(params: {
   const ai = getGeminiClient();
   if (ai) {
     try {
-      const inputPayload = hasAudio
-        ? [
-            {
-              type: 'audio' as const,
-              mime_type: audioMimeType!,
-              data: audioBase64!,
-            },
-            {
-              type: 'text' as const,
-              text: textPrompt,
-            },
-          ]
-        : textPrompt;
-
       const interaction = await withTimeout(
         ai.interactions.create({
           model: 'gemini-helium',
-          input: inputPayload,
+          input: textPrompt,
           system_instruction: systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                reply: { type: 'string' },
+                navigateTo: { type: ['string', 'null'] },
+              },
+              required: ['reply', 'navigateTo'],
+            },
+          },
           generation_config: { thinking_level: 'minimal' },
           store: false,
         }),
-        25000
+        20000
       );
-      const parsed = normalize(extractJsonObjectOrArray((interaction.output_text ?? '').trim()));
-      if (parsed) {
-        if (!parsed.navigateTo && parsed.transcript) {
-          parsed.navigateTo = detectRequestedTab(parsed.transcript.toLowerCase());
-        }
-        return parsed;
-      }
+      const parsed = normalize(extractJsonObjectOrArray(extractInteractionText(interaction as { output_text?: string; steps?: unknown[] })));
+      if (parsed) return parsed;
     } catch (err) {
       console.warn('Voice assistant Gemini fallback:', err instanceof Error ? err.message : err);
     }
-  }
-
-  if (hasAudio) {
-    throw new GeminiServiceError(
-      'Unable to transcribe voice audio right now. Please type your question below or try again.',
-      503
-    );
   }
 
   const groqKey = getGroqApiKey();
@@ -5641,7 +5786,11 @@ export async function answerVoiceAssistantQuestion(params: {
     }
   }
 
-  return answerVoiceLocally(question, context);
+  const localResult = answerVoiceLocally(effectiveQuestion, context);
+  return {
+    ...localResult,
+    ...(transcript !== undefined ? { transcript } : {}),
+  };
 }
 
 

@@ -401,7 +401,13 @@ export function BuiltInVoicePanel({
       clearTimersAndMeter();
       const recordedChunks = chunksRef.current;
       chunksRef.current = [];
-      const rawMime = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0].trim().toLowerCase();
+      const rawMimeRaw = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0].trim().toLowerCase();
+      const rawMime =
+        rawMimeRaw === 'audio/x-m4a' || rawMimeRaw === 'audio/m4a'
+          ? 'audio/mp4'
+          : rawMimeRaw === 'video/webm'
+          ? 'audio/webm'
+          : rawMimeRaw || 'audio/webm';
       mediaRecorderRef.current = null;
       releaseStream();
       setRecording(false);
@@ -411,7 +417,7 @@ export function BuiltInVoicePanel({
         return;
       }
 
-      const blob = new Blob(recordedChunks, { type: rawMime || 'audio/webm' });
+      const blob = new Blob(recordedChunks, { type: rawMime });
       if (blob.size < 800) {
         setErrorMsg('Recording was too short. Tap Speak and ask your question clearly.');
         return;
@@ -422,7 +428,7 @@ export function BuiltInVoicePanel({
         await sendToAssistant(
           {
             audioBase64,
-            audioMimeType: rawMime || 'audio/webm',
+            audioMimeType: rawMime,
           },
           true
         );
